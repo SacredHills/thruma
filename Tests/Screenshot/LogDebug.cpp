@@ -408,6 +408,59 @@ int main()
         hitsL = (int) p3->getTriggers().size();
         check (hitsL >= 7, "sidechain drum is tracked when there is no main input: " + juce::String (hitsL) + " hits");
         check (rr > 0.3f, "and the right channel carries the replacement");
+
+        // timing: where the replacement comes out vs. the sidechain hit. The host delays everything else by the
+        // reported latency, so the output must come exactly that much after the hit - not earlier, not later.
+        // And the notes Thruma logs must sit on the hit's song position.
+        {
+            if (auto* prm = p3->apvts.getParameter (ids::repBlend)) prm->setValueNotifyingHost (0.0f);   // replacement only
+            pump (50);
+            const int lat = p3->getLatencySamples();
+            const int64_t base = 220 * 512 + 48000 * 4;
+            std::vector<int64_t> hitAt, outAt;
+            for (int64_t t = base + 24000; t < base + 48000 * 4; t += 24000) hitAt.push_back (t + 137);
+            bool inHit = false;
+            int64_t quietSince = 0;
+            for (int64_t pos = base; pos < base + 48000 * 4 + 4096; pos += 512)
+            {
+                ph3.pos = pos; midi.clear();
+                for (int i = 0; i < 512; ++i)
+                {
+                    float v = 0.0f;
+                    for (auto h : hitAt) { const int64_t k = pos + i - h; if (k >= 0 && k < 9600) v += (float) (0.6 * std::exp (-(double) k / 1900.0)) * u (rng); }
+                    buf.setSample (0, i, v); buf.setSample (1, i, v);
+                }
+                p3->processBlock (buf, midi);
+                for (int i = 0; i < 512; ++i)
+                {
+                    const float o = std::abs (buf.getSample (0, i));
+                    if (! inHit && o > 0.05f) { outAt.push_back (pos + i); inHit = true; quietSince = 0; }
+                    if (inHit) { if (o < 0.005f) { if (++quietSince > 2400) inHit = false; } else quietSince = 0; }
+                }
+            }
+            pump (300);
+            juce::String d;
+            int ok = 0;
+            for (auto h : hitAt)
+            {
+                int64_t best = std::numeric_limits<int64_t>::max();
+                for (auto o : outAt) if (std::llabs (o - h - lat) < std::llabs (best)) best = o - h - lat;
+                d << juce::String (best) << " ";
+                if (std::llabs (best) <= 48) ++ok;
+            }
+            check (ok >= (int) hitAt.size() - 1, "sidechain timing: replacement comes out exactly the reported latency (" + juce::String (lat)
+                                                    + ") after the hit - offsets (samples): " + d);
+            int onTime = 0;
+            juce::String nd;
+            for (auto h : hitAt)
+            {
+                int64_t best = std::numeric_limits<int64_t>::max();
+                for (auto& tr : p3->getTriggers().getAll()) if (std::llabs (tr.position - h) < std::llabs (best)) best = tr.position - h;
+                nd << juce::String (best) << " ";
+                if (std::llabs (best) <= 48) ++onTime;
+            }
+            check (onTime >= (int) hitAt.size() - 1, "sidechain timing: logged notes sit on the hits' song positions - offsets: " + nd);
+        }
     }
 
     // ---- 5) blend: 0 % = original only, 100 % = samples only ----

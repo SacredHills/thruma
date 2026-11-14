@@ -105,7 +105,10 @@ int main (int argc, char** argv)
                             break;
                         }
                 });
+                juce::MessageManager::callAsync ([&] { if (auto* prm = tp->apvts.getParameter (thruma::ids::repMinVel)) prm->setValueNotifyingHost (prm->convertTo0to1 (35.0f)); });
+                juce::Thread::sleep (300);
                 snap ({}, "replace_hover.png");
+                juce::MessageManager::callAsync ([&] { if (auto* prm = tp->apvts.getParameter (thruma::ids::repMinVel)) prm->setValueNotifyingHost (0.0f); });
                 juce::MessageManager::callAsync ([&]
                 {
                     std::function<void (juce::Component*)> click = [&] (juce::Component* c)

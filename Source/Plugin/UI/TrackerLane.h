@@ -1,6 +1,7 @@
 // Tracker-style track lane: the drum's detection level over the song with the trigger threshold
 // (drag it), and a MIDI velocity lane below it where the hits are edited.
 #pragma once
+#include "Triggers.h"
 
 #include "../PluginProcessor.h"
 #include "LookAndFeel.h"
@@ -23,7 +24,7 @@ public:
     void mouseUp (const juce::MouseEvent&) override;
     void mouseDoubleClick (const juce::MouseEvent&) override;
     void mouseMove (const juce::MouseEvent&) override;
-    void mouseExit (const juce::MouseEvent&) override { if (hoverPoint >= 0 || hoverThreshold) { hoverPoint = -1; hoverThreshold = false; repaint(); } }
+    void mouseExit (const juce::MouseEvent&) override { if (hoverPoint >= 0 || hoverThreshold || hoverVelThr) { hoverPoint = -1; hoverThreshold = hoverVelThr = false; repaint(); } }
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
     bool keyPressed (const juce::KeyPress&) override;
 
@@ -67,12 +68,15 @@ private:
     juce::uint32 lastInteractionMs = 0;
 
     std::set<uint32_t> selected;
-    enum class Drag { None, Move, Velocity, Threshold, Rubber } drag = Drag::None;
+    enum class Drag { None, Move, Velocity, Threshold, VelThreshold, Rubber } drag = Drag::None;
     std::vector<Trigger> working, original;
     bool editing = false, changed = false;
     double dragStartPos = 0.0;
     juce::Rectangle<float> rubber;
-    bool hoverThreshold = false;
+    bool hoverThreshold = false, hoverVelThr = false;
+    int minVelocity() const;                       // velocity threshold, MIDI 0-127
+    bool overVelThreshold (juce::Point<float> p) const;
+    bool isMuted (const Trigger& t) const { return velocityToMidi (t.velocity) < minVelocity(); }
 
     // trigger points: possible hits that were not used (dim dots) - hover explains why, click adds the note
     int hoverPoint = -1;

@@ -233,8 +233,9 @@ void TrackerLane::paint (juce::Graphics& g)
     {
         const float x = posToX ((double) it->position);
         const bool sel = selected.count (it->id) > 0;
-        const auto c = sel ? colours::selection : colours::hit.withAlpha (it->ghost ? 0.7f : 1.0f);
-        g.setColour (c.withAlpha (sel ? 0.8f : 0.75f));
+        const bool muted = isMuted (*it);   // below the velocity threshold: kept, but not played
+        const auto c = sel ? colours::selection : colours::hit.withAlpha (muted ? 0.3f : it->ghost ? 0.7f : 1.0f);
+        g.setColour (c.withAlpha (sel ? 0.8f : muted ? 0.25f : 0.75f));
         g.drawVerticalLine ((int) x, (float) audio.getY(), (float) audio.getBottom());
         const float top = velToY (it->velocity);
         g.setColour (c);
@@ -251,7 +252,10 @@ void TrackerLane::paint (juce::Graphics& g)
             if (hasNoteNear (it->position)) continue;
             const float x = posToX ((double) it->position), y = pointY (it->peakDb);
             const bool hot = (int) (it - pts.begin()) == hoverPoint;
-            g.setColour ((hot ? colours::text : colours::textDim).withAlpha (hot ? 1.0f : 0.75f));
+            // purple above the threshold line, orange below it (too quiet)
+            const bool below = it->reason == RejectReason::TooQuiet || it->peakDb < it->thresholdDb;
+            const auto c = below ? colours::pointBelow : colours::pointAbove;
+            g.setColour (hot ? c.brighter (0.4f) : c.withAlpha (0.85f));
             g.drawEllipse (x - 4.5f, y - 4.5f, 9.0f, 9.0f, hot ? 2.0f : 1.4f);
             if (hot) g.drawVerticalLine ((int) x, y + 5.0f, (float) audio.getBottom());
         }
@@ -267,6 +271,21 @@ void TrackerLane::paint (juce::Graphics& g)
         g.drawDashedLine (juce::Line<float> (0.0f, y, (float) getWidth(), y), dashes, 2, hot ? 2.5f : 1.5f);
         g.setFont (juce::FontOptions (11.0f, juce::Font::bold));
         g.drawText ("THRESHOLD " + juce::String (thr, 1) + " dB  (drag)", getWidth() - 216, (int) y - 17, 210, 14, juce::Justification::centredRight);
+    }
+
+    // velocity threshold (MIDI lane) - drag up to mute the softer notes, down to bring them back
+    {
+        const int mv = minVelocity();
+        const float y = velToY ((float) mv / 127.0f);
+        const bool hot = hoverVelThr || drag == Drag::VelThreshold;
+        g.setColour (colours::trigger.withAlpha (hot ? 1.0f : 0.8f));
+        const float dashes[] = { 6.0f, 4.0f };
+        g.drawDashedLine (juce::Line<float> (0.0f, y, (float) getWidth(), y), dashes, 2, hot ? 2.5f : 1.5f);
+        g.setFont (juce::FontOptions (11.0f, juce::Font::bold));
+        int muted = 0;
+        if (mv > 0) for (auto& tr : t) muted += isMuted (tr) ? 1 : 0;
+        const auto label = "VELOCITY THRESHOLD " + juce::String (mv) + (muted > 0 ? "  (" + juce::String (muted) + " muted)" : juce::String()) + "  (drag)";
+        g.drawText (label, getWidth() - 306, juce::jmax (midi.getY() + 2, (int) y - 16), 300, 14, juce::Justification::centredRight);
     }
 
     if (drag == Drag::Rubber)
@@ -396,12 +415,25 @@ void TrackerLane::setThresholdDb (float db)
         prm->setValueNotifyingHost (prm->convertTo0to1 (s * 100.0f));
 }
 
+int TrackerLane::minVelocity() const
+{
+    return (int) proc.apvts.getRawParameterValue (ids::repMinVel)->load();
+}
+
+bool TrackerLane::overVelThreshold (juce::Point<float> p) const
+{
+    return midiArea().contains (p.toInt()) && std::abs (p.y - velToY ((float) minVelocity() / 127.0f)) < 6.0f;
+}
+
 void TrackerLane::mouseMove (const juce::MouseEvent& e)
 {
     if (e.position.y < (float) kRulerH) { setMouseCursor (juce::MouseCursor::PointingHandCursor); return; }
     bool top = false;
     const bool overThr = audioArea().contains (e.getPosition()) && std::abs (e.position.y - dbToY (proc.getCurrentThresholdDb())) < 7.0f;
-    const int bar = midiArea().contains (e.getPosition()) ? hitTestBar (e.position, top) : -1;
+    int bar = midiArea().contains (e.getPosition()) ? hitTestBar (e.position, top) : -1;
+    const bool overVel = overVelThreshold (e.position) && ! (bar >= 0 && top);   // a note's handle wins over the line
+    if (overVel != hoverVelThr) { hoverVelThr = overVel; repaint(); }
+    if (overVel) { setMouseCursor (juce::MouseCursor::UpDownResizeCursor); return; }
     hoverThreshold = overThr;
     const int pt = overThr ? -1 : hitTestPoint (e.position);
     if (pt != hoverPoint) { hoverPoint = pt; repaint(); }
@@ -435,6 +467,16 @@ void TrackerLane::mouseDown (const juce::MouseEvent& e)
         if (auto* prm = proc.apvts.getParameter (ids::repSens)) prm->beginChangeGesture();
         return;
     }
+    if (overVelThreshold (e.position))
+    {
+        bool onTop = false;
+        if (hitTestBar (e.position, onTop) < 0 || ! onTop)
+        {
+            drag = Drag::VelThreshold;
+            if (auto* prm = proc.apvts.getParameter (ids::repMinVel)) prm->beginChangeGesture();
+            return;
+        }
+    }
     bool top = false;
     const int idx = hitTestBar (e.position, top);
     if (idx >= 0)
@@ -461,6 +503,14 @@ void TrackerLane::mouseDrag (const juce::MouseEvent& e)
 {
     lastInteractionMs = juce::Time::getMillisecondCounter();
     if (drag == Drag::Threshold) { setThresholdDb (yToDb (e.position.y)); return; }
+    if (drag == Drag::VelThreshold)
+    {
+        const auto m = midiArea().toFloat().reduced (0.0f, 6.0f);
+        const int v = juce::jlimit (0, 127, juce::roundToInt ((m.getBottom() - e.position.y) / m.getHeight() * 127.0f));
+        if (auto* prm = proc.apvts.getParameter (ids::repMinVel)) prm->setValueNotifyingHost (prm->convertTo0to1 ((float) v));
+        repaint();
+        return;
+    }
     if (drag == Drag::Move || drag == Drag::Velocity)
     {
         const auto delta = (int64_t) std::llround (xToPos (e.position.x) - dragStartPos);
@@ -491,6 +541,8 @@ void TrackerLane::mouseUp (const juce::MouseEvent&)
 {
     if (drag == Drag::Threshold)
         if (auto* prm = proc.apvts.getParameter (ids::repSens)) prm->endChangeGesture();
+    if (drag == Drag::VelThreshold)
+        if (auto* prm = proc.apvts.getParameter (ids::repMinVel)) prm->endChangeGesture();
     if ((drag == Drag::Move || drag == Drag::Velocity) && changed)
         proc.commitTriggerEdit (working, drag == Drag::Move ? "Move notes" : "Change velocity");
     editing = false;

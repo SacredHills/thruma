@@ -264,6 +264,35 @@ int main()
         for (int i = 0; i < 100 && pq->getOfflineMessageCount() == before3; ++i) pump (50);
         check ((int) pq->getTriggers().size() >= notes0 + 10, "Sensitivity + Ghost up: the quiet hits become notes (" + juce::String ((int) pq->getTriggers().size()) + ")");
 
+        // velocity threshold: the quiet notes are muted - left out of the MIDI export and not played
+        {
+            const int all = (int) pq->getTriggers().size();
+            auto countMidi = [&]
+            {
+                auto f = juce::File::createTempFile (".mid");
+                pq->exportMidi (f);
+                juce::MidiFile mf; juce::FileInputStream in (f);
+                int n = 0;
+                if (mf.readFrom (in)) for (int tr = 0; tr < mf.getNumTracks(); ++tr) for (auto* ev : *mf.getTrack (tr)) n += ev->message.isNoteOn() ? 1 : 0;
+                f.deleteFile();
+                return n;
+            };
+            const int before = countMidi();
+            if (auto* prm = pq->apvts.getParameter (ids::repMinVel)) prm->setValueNotifyingHost (prm->convertTo0to1 (40.0f));
+            const int after = countMidi();
+            // play it back (Finalized notes) and count what actually sounds
+            const auto hits0 = pq->hitCounter.load();
+            phq.playing = true;
+            juce::AudioBuffer<float> b (2, 512); juce::MidiBuffer m;
+            for (int64_t p = 48000; p < 48000 * 9; p += 512) { b.clear(); m.clear(); phq.pos = p; pq->processBlock (b, m); }
+            phq.playing = false;
+            const auto played = (int) (pq->hitCounter.load() - hits0);
+            check (before == all && after >= notes0 - 1 && after <= notes0 + 1 && played >= notes0 - 2 && played <= after + 1,
+                   "velocity threshold 40: " + juce::String (all) + " notes -> " + juce::String (after) + " exported, " + juce::String (played) + " played");
+            if (auto* prm = pq->apvts.getParameter (ids::repMinVel)) prm->setValueNotifyingHost (0.0f);
+            check (countMidi() == all, "dragging it back down brings them all back");
+        }
+
         // live: the same audio played through the DAW
         std::unique_ptr<ThrumaProcessor> pl (dynamic_cast<ThrumaProcessor*> (createPluginFilter()));
         PH phl; phl.playing = true; phl.pos = 0; pl->setPlayHead (&phl); pl->prepareToPlay (48000.0, 512);
@@ -285,6 +314,54 @@ int main()
                 if (std::llabs (tp.position - (q - 48000)) < 480) { ++livePoints; break; }
         check (livePoints >= 10, "live: quiet hits show as trigger points on the song timeline (" + juce::String (livePoints) + " of 16, "
                                      + juce::String ((int) pl->getTriggerPoints().size()) + " points)");
+    }
+
+    // ---- 3d) learning from edits: deleted notes stay deleted, lessons are undoable and saved ----
+    {
+        auto wavL = writeWav ("thruma_learn.wav", [] (int i)
+        {
+            const int k = i % 24000;
+            return 0.7f * std::sin ((float) k * 0.09f) * std::exp (-(float) k / 900.0f);
+        }, 48000 * 6, 48000.0);
+        std::unique_ptr<ThrumaProcessor> pe (dynamic_cast<ThrumaProcessor*> (createPluginFilter()));
+        PH phe; phe.playing = false; phe.pos = 0; pe->setPlayHead (&phe); pe->prepareToPlay (48000.0, 512);
+        juce::String result;
+        pe->importAudio (wavL, [&] (const juce::String& m) { result = m; });
+        for (int i = 0; i < 100 && result.isEmpty(); ++i) pump (50);
+        const int n0 = (int) pe->getTriggers().size();
+        // the user deletes the third note
+        auto list = pe->getTriggers().getAll();
+        const auto deletedPos = list.size() > 3 ? list[2].position : 0;
+        list.erase (list.begin() + 2);
+        pe->commitTriggerEdit (list, "Delete", true);
+        const bool labelled = pe->getUserLabels().size() == 1 && ! pe->getUserLabels()[0].isDrum;
+        // that re-analyses (the corrections are part of what it learns from)
+        const int msgs = pe->getOfflineMessageCount();
+        for (int i = 0; i < 100 && pe->getOfflineMessageCount() == msgs; ++i) pump (50);
+        bool back = false;
+        for (auto& t : pe->getTriggers().getAll()) back = back || std::llabs (t.position - deletedPos) < 480;
+        check (n0 >= 11 && labelled && ! back && pe->getOfflineMessage().startsWith ("Learned from your edits"),
+               "a deleted note is a lesson and stays deleted after re-analysis: " + pe->getOfflineMessage() + " / " + pe->getLearnSummary());
+        // the user adds a note
+        list = pe->getTriggers().getAll();
+        Trigger added; added.position = 48000 * 5 + 12000; added.velocity = 0.6f; added.id = 999999;
+        list.push_back (added);
+        std::sort (list.begin(), list.end(), [] (const Trigger& a, const Trigger& b) { return a.position < b.position; });
+        pe->commitTriggerEdit (list, "Add", true);
+        int drumLabels = 0;
+        for (auto& l : pe->getUserLabels()) drumLabels += l.isDrum ? 1 : 0;
+        check (drumLabels == 1 && pe->getUserLabels().size() == 2, "an added note is a lesson: " + pe->getLearnSummary());
+        // saved with the project
+        juce::MemoryBlock st;
+        pe->getStateInformation (st);
+        std::unique_ptr<ThrumaProcessor> pf (dynamic_cast<ThrumaProcessor*> (createPluginFilter()));
+        pf->setStateInformation (st.getData(), (int) st.getSize());
+        check (pf->getUserLabels() == pe->getUserLabels(), "lessons are saved with the project (" + juce::String ((int) pf->getUserLabels().size()) + ")");
+        // undo takes the lesson back
+        pe->getUndoManager().undo();
+        check (pe->getUserLabels().size() == 1, "undo takes back the last lesson");
+        pe->getUndoManager().undo();
+        check (pe->getUserLabels().empty(), "...and the one before");
     }
 
     // ---- 4) instrument with the main input switched off (Studio One): both channels, sidechain as the drum ----

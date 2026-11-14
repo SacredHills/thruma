@@ -23,7 +23,8 @@ The Replace page works like a tracker. It has a track lane and a few controls.
 ### The track lane
 - **AUDIO lane:** the drum's level as the song plays (teal).
   - The dashed amber line is the **threshold**. **Drag it up or down.** Hits that rise above it become notes; bleed that stays under it is ignored.
-  - **Trigger points:** dim **rings** are possible hits Thruma noticed but didn't use. **Hover one** to see why: *too quiet* (under the threshold), *no clear attack* (sounded like the last hit still ringing), *sounded like bleed* from another drum, or *too soon* after the previous hit. Each reason tells you which control to turn. **Click a ring** to add it as a note.
+  - **Velocity threshold** (dashed line in the MIDI lane, like Superior Drummer's): drag it up to mute the softer notes, down to bring them back. Muted notes stay on the lane (dimmed) but aren't played, sent as MIDI, dragged or saved to MIDI. Nothing is deleted.
+  - **Trigger points:** **rings** are possible hits Thruma noticed but didn't use - **purple** above the threshold line, **orange** below it (too quiet). **Hover one** to see why: *too quiet* (under the threshold), *no clear attack* (sounded like the last hit still ringing), *sounded like bleed* from another drum, or *too soon* after the previous hit. Each reason tells you which control to turn. **Click a ring** to add it as a note.
 - **MIDI lane:** every detected hit, as a note with its velocity.
 
 Editing in the MIDI lane:
@@ -78,6 +79,8 @@ The panel also shows the note count, whether Thruma is listening, and how many s
 | **Drag MIDI** | Drag this into your DAW to drop the notes as a MIDI clip. Notes are placed on your DAW's own beat grid (tempo changes included), measured from the song start, so drop the clip at bar 1 to line it up |
 | **Save MIDI…** | Saves the notes as a `.mid` file, timed the same way |
 | **Clear** | Removes all notes, the imported audio and MIDI file, and returns to live detection |
+
+**Thruma learns.** On every Analyze it learns from the track itself - how this drum sounds at every level (soft hits are darker than hard ones) from the hits it is sure about, and what the bleed on this track sounds like from what it clearly rejected - and judges the doubtful ones against that. **Your edits teach it too:** a note you add says "this is the drum", a note you delete says "this is bleed". Thruma re-analyses straight away and treats similar-sounding hits elsewhere the same way (in our tests, deleting 4 bleed notes removed a dozen more). Deleted notes stay deleted, Undo takes a lesson back, the lessons are saved with the project and used by live detection too. The track panel shows how many edits it is learning from; **Clear** forgets them.
 
 **Missing hits?** Hover the rings where the hits should be and follow the reason: *too quiet* → drag the threshold down or raise Sensitivity; *no clear attack* → raise Amount; *sounded like bleed* → raise Tolerance; *too soon* → lower Retrigger in Advanced. Or just click the rings to add those notes. With imported or analysed audio, every change re-analyses the whole song and keeps the notes you added by hand.
 

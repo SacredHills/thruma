@@ -16,6 +16,7 @@
 #include "Instruments.h"
 
 #include <array>
+#include <vector>
 #include <cstdint>
 #include <limits>
 
@@ -58,6 +59,48 @@ struct SpectralTemplate
     bool isValid() const noexcept { return count >= 2; }
 };
 
+/** What this drum - and the bleed on its track - sounds like, learned from the take itself (the hits it is sure
+    about, the things it clearly rejected) and from the user's corrections. The drum's sound is modelled per level,
+    because softer hits of a real drum are darker than the loud ones. */
+struct DrumModel
+{
+    static constexpr int N = SpectralTemplate::kBands;
+    std::array<float, N> base {}, slope {};   // drum shape at level L (dB relative to the hits): base + slope * L
+    std::array<float, N> bleed {};
+    float drumWeight = 0.0f, bleedWeight = 0.0f;
+    int userDrum = 0, userBleed = 0;           // how many of the examples came from the user's edits
+    // the user's own examples, kept as they are (fixed size: the model is handed to the audio thread)
+    static constexpr int kUser = 48;
+    std::array<std::array<float, N>, kUser> userDrumShapes {}, userBleedShapes {};
+    int numUserDrum = 0, numUserBleed = 0;
+    float nearestUserDrum (const std::array<float, N>& shape) const noexcept;
+    float nearestUserBleed (const std::array<float, N>& shape) const noexcept;
+    bool hasDrum() const noexcept { return drumWeight >= 6.0f; }
+    bool hasBleed() const noexcept { return bleedWeight >= 6.0f; }
+    SpectralTemplate drumAt (float relDb) const noexcept;
+    SpectralTemplate bleedShape() const noexcept;
+};
+
+struct ShapeExample
+{
+    std::array<float, SpectralTemplate::kBands> shape {};
+    float relDb = 0.0f;    // level relative to the hits
+    float weight = 1.0f;
+    bool fromUser = false;
+};
+
+/** Learn the model from examples (weighted least squares per band for the drum, weighted mean for the bleed). */
+DrumModel learnDrumModel (const std::vector<ShapeExample>& drum, const std::vector<ShapeExample>& bleed);
+
+/** Every evaluated candidate, with its sound - what Analyze learns from. */
+struct CandidateInfo
+{
+    int64_t position = 0;
+    float peakDb = -150.0f;
+    std::array<float, SpectralTemplate::kBands> shape {};
+    bool accepted = false, rearmed = true, levelOk = false;
+};
+
 struct DetectedHit
 {
     int64_t position = 0;   // onset, absolute sample index
@@ -91,6 +134,14 @@ public:
     static float shapeDistance (const std::array<float, SpectralTemplate::kBands>& a, const SpectralTemplate& t) noexcept;
     /** The same after removing the overall spectral tilt (a softer, darker hit of the same drum matches). */
     static float shapeDistanceNoTilt (const std::array<float, SpectralTemplate::kBands>& a, const SpectralTemplate& t) noexcept;
+
+    /** Use a learned drum / bleed model (from Analyze or the background learning); empty model = none. */
+    void setDrumModel (const DrumModel& m) noexcept { model = m; }
+    const DrumModel& getDrumModel() const noexcept { return model; }
+
+    /** True once after each evaluated candidate (accepted or not), with its sound. Only when enabled. */
+    void setRecordCandidates (bool on) noexcept { recordCandidates = on; }
+    bool takeCandidate (CandidateInfo& c) noexcept { if (! hasCandidate) return false; c = lastCandidate; hasCandidate = false; return true; }
 
     /** Level of bleed-like events relative to the hits (dB, < 0), e.g. measured over a whole take; NaN = learn it. */
     void setBleedLevel (float relDb) noexcept;
@@ -190,6 +241,9 @@ private:
     static constexpr int kBleedBins = 60;   // 1 dB bins below the hits
     std::array<int, kBleedBins> bleedHist {};
     bool bleedKnown() const noexcept { return bleedCount >= 8; }
+    DrumModel model;
+    bool recordCandidates = false, hasCandidate = false;
+    CandidateInfo lastCandidate;
     std::array<float, SpectralTemplate::kBands> lastHitShape {};
     bool lastHitShapeValid = false;
     float lastHitAtkDb = -150.0f;

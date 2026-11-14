@@ -20,6 +20,8 @@ namespace colours
     const juce::Colour danger      { 0xffd8d8d8 };   // missing files, clipping, mute
     const juce::Colour record      { 0xffffffff };   // playhead
     const juce::Colour hitGlow     { 0xff45c7b8 };
+    const juce::Colour pointAbove  { 0xffa55cf0 };   // trigger point not used, above the threshold line (purple)
+    const juce::Colour pointBelow  { 0xfff0922e };   // trigger point not used, below the threshold line (orange)
     const juce::Colour hit         { 0xff94242e };   // REPLACE notes, SAMPLES "played" flashes   // PLAYER: drums / pads lighting up when hit (the one colour)
 }
 

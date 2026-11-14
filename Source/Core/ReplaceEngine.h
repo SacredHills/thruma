@@ -31,6 +31,7 @@ struct ReplaceSettings
     float blend = 1.0f;                // Replace: dry/wet crossfade; Layer: wet level
     float outputDb = 0.0f;
     float alignMs = 0.0f;              // shift replacement vs. original (+ = later); clamped to [-lookahead, +20 ms]
+    float minVelocity = 0.0f;          // velocity threshold: detected / edited hits below it are muted (not played)
 };
 
 struct ReplaceHitInfo
@@ -41,6 +42,7 @@ struct ReplaceHitInfo
     bool fromMidi;
     int onsetOffset = 0; // live hits: onset relative to the start of this input block (usually negative)
     bool ghost = false;
+    bool muted = false;  // below the velocity threshold: logged and shown, but not played or sent as MIDI
 };
 
 struct MidiTrigger
@@ -122,8 +124,9 @@ void ReplaceEngine::process (float* const* io, int numCh, int n, int64_t timelin
         if (hit && settings.enabled && settings.source == TriggerSource::Live)
         {
             const int off = (int) (h.position - blockStart) + lookahead + alignShift;
-            scheduleHit (kit, kitSeq, detectedSlot, h.velocity, std::max (0, off));
-            onHit (ReplaceHitInfo { detectedSlot, h.velocity, std::max (0, off), false, (int) (h.position - blockStart), h.ghost });
+            const bool muted = h.velocity < settings.minVelocity;
+            if (! muted) scheduleHit (kit, kitSeq, detectedSlot, h.velocity, std::max (0, off));
+            onHit (ReplaceHitInfo { detectedSlot, h.velocity, std::max (0, off), false, (int) (h.position - blockStart), h.ghost, muted });
         }
     }
     inPos += n;
@@ -138,6 +141,7 @@ void ReplaceEngine::process (float* const* io, int numCh, int n, int64_t timelin
             const auto& tr = triggers->triggers[t];
             if (tr.position >= from + n) break;
             const int off = (int) (tr.position - from);
+            if (tr.velocity < settings.minVelocity) continue;   // below the velocity threshold
             scheduleHit (kit, kitSeq, detectedSlot, tr.velocity, off);
             onHit (ReplaceHitInfo { detectedSlot, tr.velocity, off, false });
         }

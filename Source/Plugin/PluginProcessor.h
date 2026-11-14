@@ -21,6 +21,7 @@ struct LiveDetectionModel
 {
     float refDb = -150.0f;
     SpectralTemplate tmpl;
+    DrumModel model;   // learned drum / bleed sound (and the user's corrections)
 };
 
 struct PreviewItem
@@ -107,7 +108,14 @@ public:
     void publishTriggers();
     /** Replace the trigger list as one undoable step. A user edit marks changed triggers as locked
         (live re-detection keeps them). */
-    void commitTriggerEdit (std::vector<Trigger> newList, const juce::String& actionName, bool userEdit = true);
+    void commitTriggerEdit (std::vector<Trigger> newList, const juce::String& actionName, bool userEdit = true,
+                            const std::vector<UserLabel>* replaceLabels = nullptr, bool joinLastStep = false);
+
+    /** The user's corrections, on the song timeline: notes added (the drum) and auto notes deleted (bleed).
+        Thruma learns from them; deleted notes stay deleted when it re-analyses. Message thread. */
+    const std::vector<UserLabel>& getUserLabels() const { return userLabels; }
+    void setUserLabels (std::vector<UserLabel> l);   // used by undo / redo and state restore
+    juce::String getLearnSummary() const;
     juce::String getLearnStatus() const { return learnStatus; }
     bool isAnalysing() const { return analysing.load(); }
     bool exportMidi (const juce::File& file) const;
@@ -259,6 +267,8 @@ private:
     std::array<TriggerPoint, kPointFifo> pointEvents {};
     juce::AbstractFifo pointFifo { kPointFifo };
     std::vector<TriggerPoint> triggerPoints;   // message thread
+    std::vector<UserLabel> userLabels;         // message thread
+    int lastLearnUserDrum = 0, lastLearnUserBleed = 0;
     juce::String pointsKey;                    // detection settings the live points were found with
     void drainTriggerPoints();
     void addTriggerPoint (const TriggerPoint& p);

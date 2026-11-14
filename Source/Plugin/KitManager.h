@@ -111,6 +111,13 @@ public:
 
 private:
     mutable std::recursive_mutex mutex;
+public:
+    /** Shutting down: loading stops at the next file (so the plugin can wait for the loader instead of
+        abandoning it while it still uses this object). */
+    void abortLoading() noexcept { aborting.store (true); }
+    bool isAborting() const noexcept { return aborting.load(); }
+private:
+    std::atomic<bool> aborting { false };
     juce::AudioFormatManager formats;
     std::array<SlotModel, kNumKitSlots> slots;   // drums, then pads
     void givePadANote (int slot);

@@ -29,6 +29,8 @@ Thruma detects the hits on a drum mic and replaces or layers them with your own 
 - Thruma is one VST3 instrument with an audio input: use it as an insert on a drum track, or on a MIDI track where MIDI clips play the kit.
 - Import a MIDI file into Thruma: it plays the kit in time with the song, no analysis.
 - **PLAYER** page: the kit as a picture (two crashes). Click to play, right-click or drop files to load samples, drums light up when hit; extra sounds go on up to 32 pads.
+- **Learning detection:** learns each drum's sound at every level and its track's bleed on every Analyze, and learns from your note edits (add = drum, delete = bleed), re-analysing the rest the same way.
+- **Velocity threshold** line on the MIDI lane to mute soft notes without deleting them.
 - **MIXER** page: volume, pan, mute and solo for every drum and pad, with meters, typed-in values, and routing to 16 extra stereo outputs (multi-out instrument).
 - **TDE files:** save one drum's samples, velocity layers and round robin as a single `.tde` file (like Drumagog GOG) and load it onto any drum. Samples are stored as lossless FLAC. Save All / Load TDEs handle a whole kit at once.
 

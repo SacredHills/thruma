@@ -103,6 +103,77 @@ float TransientDetector::shapeDistanceNoTilt (const std::array<float, SpectralTe
     return (float) std::sqrt (sum / N);
 }
 
+SpectralTemplate DrumModel::drumAt (float relDb) const noexcept
+{
+    SpectralTemplate t;
+    const float L = std::clamp (relDb, -40.0f, 0.0f);
+    float mean = 0.0f;
+    for (int i = 0; i < N; ++i) { t.shape[(size_t) i] = base[(size_t) i] + slope[(size_t) i] * L; mean += t.shape[(size_t) i]; }
+    mean /= (float) N;
+    for (auto& v : t.shape) v -= mean;   // shapes are level-free (mean removed)
+    t.count = 100;
+    return t;
+}
+
+static float nearestOf (const std::array<std::array<float, DrumModel::N>, DrumModel::kUser>& set, int n, const std::array<float, DrumModel::N>& shape) noexcept
+{
+    float best = 1.0e9f;
+    for (int k = 0; k < n; ++k)
+    {
+        SpectralTemplate t;
+        t.shape = set[(size_t) k];
+        t.count = 1;
+        best = std::min (best, TransientDetector::shapeDistance (shape, t));
+    }
+    return best;
+}
+
+float DrumModel::nearestUserDrum (const std::array<float, N>& s) const noexcept { return nearestOf (userDrumShapes, numUserDrum, s); }
+float DrumModel::nearestUserBleed (const std::array<float, N>& s) const noexcept { return nearestOf (userBleedShapes, numUserBleed, s); }
+
+SpectralTemplate DrumModel::bleedShape() const noexcept
+{
+    SpectralTemplate t;
+    t.shape = bleed;
+    t.count = 100;
+    return t;
+}
+
+DrumModel learnDrumModel (const std::vector<ShapeExample>& drum, const std::vector<ShapeExample>& bleed)
+{
+    constexpr int N = DrumModel::N;
+    DrumModel m;
+    // drum: per band, weighted least squares shape = base + slope * level (slope only with enough level spread)
+    double w = 0, wx = 0, wxx = 0;
+    for (auto& e : drum) { const double x = std::clamp (e.relDb, -40.0f, 0.0f); w += e.weight; wx += e.weight * x; wxx += e.weight * x * x; }
+    if (w > 0.0)
+    {
+        const double mx = wx / w, varx = wxx / w - mx * mx;
+        for (int b = 0; b < N; ++b)
+        {
+            double wy = 0, wxy = 0;
+            for (auto& e : drum) { const double x = std::clamp (e.relDb, -40.0f, 0.0f); wy += e.weight * e.shape[(size_t) b]; wxy += e.weight * x * e.shape[(size_t) b]; }
+            const double my = wy / w;
+            double sl = varx >= 9.0 ? (wxy / w - mx * my) / varx : 0.0;   // needs a 3 dB spread of levels
+            sl = std::clamp (sl, -0.5, 0.5);
+            m.slope[(size_t) b] = (float) sl;
+            m.base[(size_t) b] = (float) (my - sl * mx);
+        }
+        m.drumWeight = (float) w;
+    }
+    double bw = 0;
+    std::array<double, N> acc {};
+    for (auto& e : bleed) { bw += e.weight; for (int b = 0; b < N; ++b) acc[(size_t) b] += e.weight * e.shape[(size_t) b]; }
+    if (bw > 0.0)
+    {
+        for (int b = 0; b < N; ++b) m.bleed[(size_t) b] = (float) (acc[(size_t) b] / bw);
+        m.bleedWeight = (float) bw;
+    }
+    for (auto& e : drum) if (e.fromUser) { ++m.userDrum; if (m.numUserDrum < DrumModel::kUser) m.userDrumShapes[(size_t) m.numUserDrum++] = e.shape; }
+    for (auto& e : bleed) if (e.fromUser) { ++m.userBleed; if (m.numUserBleed < DrumModel::kUser) m.userBleedShapes[(size_t) m.numUserBleed++] = e.shape; }
+    return m;
+}
+
 void TransientDetector::setBleedLevel (float relDb) noexcept
 {
     if (std::isfinite (relDb) && relDb < 0.0f) { bleedRelDb = relDb; bleedCount = 1000; bleedFixed = true; }
@@ -404,9 +475,12 @@ bool TransientDetector::processSample (float x, DetectedHit& hit) noexcept
             bool shapeOk = true;
             float dist = 0.0f;
             bool soundsLikeDrum = true;   // after allowing for a softer (darker) hit
-            if (! confident && settings.frequencyFocus && tmpl.isValid())
+            // with a learned model: what this drum sounds like at this level (softer hits are darker)
+            const bool useModel = model.hasDrum();
+            const SpectralTemplate expect = useModel ? model.drumAt (peakDb - refDb) : tmpl;
+            if (! confident && settings.frequencyFocus && (tmpl.isValid() || useModel))
             {
-                dist = shapeDistance (shape, tmpl);
+                dist = shapeDistance (shape, expect);
                 // the quieter the candidate (closer to the bleed level), the closer it must sound like the drum
                 const float depth = std::clamp ((refDb - peakDb) / std::max (6.0f, relRangeDb + ghostRelDb), 0.0f, 1.0f);
                 // candidates accepted under the looser fast-playing rules must sound even more like the drum
@@ -415,9 +489,19 @@ bool TransientDetector::processSample (float x, DetectedHit& hit) noexcept
                 // Clearly louder than the loud bleed on this track: it cannot be bleed. Softer hits of the drum
                 // sound darker than the loud ones the fingerprint was learned from, so compare without the overall
                 // tilt and without the quieter-must-match-closer penalty.
-                soundsLikeDrum = shapeDistanceNoTilt (shape, tmpl) <= specThrDb * fastPenalty;
+                soundsLikeDrum = shapeDistanceNoTilt (shape, expect) <= specThrDb * fastPenalty;
                 if (! shapeOk && bleedKnown() && peakDb - refDb >= bleedRelDb + 5.0f)
                     shapeOk = soundsLikeDrum;
+                // learned bleed sound: a candidate clearly closer to the bleed on this track than to the drum is not used
+                if (shapeOk && model.hasBleed() && shapeDistance (shape, model.bleedShape()) + 1.5f < dist) shapeOk = false;
+            }
+            // the user's own corrections generalise: a candidate that sounds just like a note the user added counts,
+            // one that sounds just like a note the user deleted does not
+            if (! confident && settings.frequencyFocus && (model.numUserDrum > 0 || model.numUserBleed > 0))
+            {
+                const float nd = model.nearestUserDrum (shape), nb = model.nearestUserBleed (shape);
+                if (nb < 0.9f && nb + 1.0f < nd) shapeOk = false;
+                else if (nd < 1.6f && nd + 0.5f < nb) shapeOk = true;
             }
 
             state = State::Idle;
@@ -427,6 +511,12 @@ bool TransientDetector::processSample (float x, DetectedHit& hit) noexcept
                          (long long) candStart, peakDb, candLevelBeforeDb, fullDb, absThr, bodyFloorDb, refDb, dist,
                          levelOk, riseOk, focusOk, shapeOk, shape[0], shape[1], shape[2], shape[3], shape[4], shape[5], shape[6], shape[7]);
 #endif
+
+            if (recordCandidates)
+            {
+                lastCandidate = { candStart, peakDb, shape, levelOk && riseOk && focusOk && shapeOk, rearmed, levelOk };
+                hasCandidate = true;
+            }
 
             if (levelOk && riseOk && focusOk && shapeOk)
             {

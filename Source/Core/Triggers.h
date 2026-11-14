@@ -10,6 +10,14 @@
 namespace thruma
 {
 
+/** A user correction: a note the user added (this is the drum) or deleted (this is bleed). */
+struct UserLabel
+{
+    int64_t position = 0;
+    bool isDrum = true;
+    bool operator== (const UserLabel& o) const noexcept { return position == o.position && isDrum == o.isDrum; }
+};
+
 struct Trigger
 {
     int64_t  position = 0;   // sample index on the capture / host timeline
@@ -69,7 +77,12 @@ std::vector<Trigger> analyseTake (const float* audio, int64_t length, double sam
                                   const DetectorSettings& settings, float* outVelocityRefDb = nullptr,
                                   SpectralTemplate* outTemplate = nullptr,
                                   std::vector<float>* outLevelDb = nullptr, std::vector<float>* outThresholdDb = nullptr,
-                                  int envelopeDecimation = 64, std::vector<Rejection>* outRejected = nullptr);
+                                  int envelopeDecimation = 64, std::vector<Rejection>* outRejected = nullptr,
+                                  const std::vector<UserLabel>* labels = nullptr, DrumModel* outModel = nullptr);
+
+/** Learn what the drum and its bleed sound like from one pass's candidates (and the user's labels). */
+DrumModel learnFromCandidates (const std::vector<CandidateInfo>& cands, float refDb, const SpectralTemplate& tmpl,
+                               const std::vector<UserLabel>* labels, double sampleRate);
 
 /** A minimal Standard MIDI File (format 0, channel 10) writer. */
 struct MidiNoteEvent

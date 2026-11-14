@@ -91,6 +91,7 @@ void KitManager::setKitName (const juce::String& n) { std::lock_guard<std::recur
 
 SamplePtr KitManager::loadSample (const juce::File& f)
 {
+    if (aborting.load()) return nullptr;
     const auto key = f.getFullPathName();
     const auto mtime = f.getLastModificationTime();
     {
@@ -594,6 +595,7 @@ bool KitManager::loadKitFile (const juce::File& f)
 
 SamplePtr KitManager::playbackSample (const juce::File& f, double rate)
 {
+    if (aborting.load()) return nullptr;
     auto native = loadSample (f);
     if (native == nullptr) return nullptr;
     if (std::abs (native->playRate - rate) < 1e-6) return native;
@@ -629,7 +631,7 @@ std::unique_ptr<Kit> KitManager::buildKit (double rate, juce::StringArray* missi
     kit->name = name.toStdString();
     kit->playRate = rate;
     auto& native = *kit;
-    for (int i = 0; i < kNumKitSlots; ++i)
+    for (int i = 0; i < kNumKitSlots && ! aborting.load(); ++i)
     {
         const auto& m = model[(size_t) i];
         auto& slot = native.slots[(size_t) i];

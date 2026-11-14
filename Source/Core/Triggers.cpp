@@ -156,21 +156,64 @@ bool TriggerList::deserialise (const uint8_t* data, size_t size)
 }
 
 //==============================================================================
+DrumModel learnFromCandidates (const std::vector<CandidateInfo>& cands, float refDb, const SpectralTemplate& tmpl,
+                               const std::vector<UserLabel>* labels, double sampleRate)
+{
+    std::vector<int> label (cands.size(), 0);   // +1 drum, -1 bleed (from the user)
+    if (labels != nullptr)
+    {
+        const auto near = (int64_t) (0.008 * sampleRate);
+        for (auto& l : *labels)
+        {
+            auto it = std::lower_bound (cands.begin(), cands.end(), l.position - near,
+                                        [] (const CandidateInfo& c, int64_t v) { return c.position < v; });
+            int best = -1;
+            int64_t bestD = near + 1;
+            for (; it != cands.end() && it->position <= l.position + near; ++it)
+                if (std::llabs (it->position - l.position) < bestD) { bestD = std::llabs (it->position - l.position); best = (int) (it - cands.begin()); }
+            if (best >= 0) label[(size_t) best] = l.isDrum ? 1 : -1;
+        }
+    }
+    std::vector<ShapeExample> drum, bleed;
+    for (size_t i = 0; i < cands.size(); ++i)
+    {
+        const auto& c = cands[i];
+        const float rel = c.peakDb - refDb;
+        if (label[i] != 0) { (label[i] > 0 ? drum : bleed).push_back ({ c.shape, rel, 4.0f, true }); continue; }
+        const float d = tmpl.isValid() ? TransientDetector::shapeDistanceNoTilt (c.shape, tmpl) : 0.0f;
+        if (c.accepted)
+        {
+            // the hits it is sure about: the loud ones, and quieter ones that clearly sound like them
+            if (rel >= -6.0f) drum.push_back ({ c.shape, rel, 1.0f, false });
+            else if (tmpl.isValid() && d <= 2.5f) drum.push_back ({ c.shape, rel, 0.5f, false });
+        }
+        else if (c.rearmed && rel >= -40.0f && tmpl.isValid() && d > 3.5f)
+            bleed.push_back ({ c.shape, rel, 1.0f, false });   // clearly not this drum
+    }
+    return learnDrumModel (drum, bleed);
+}
+
 std::vector<Trigger> analyseTake (const float* audio, int64_t length, double sampleRate,
                                   const DetectorSettings& settings, float* outVelocityRefDb,
                                   SpectralTemplate* outTemplate, std::vector<float>* outLevel,
-                                  std::vector<float>* outThreshold, int decim, std::vector<Rejection>* outRejected)
+                                  std::vector<float>* outThreshold, int decim, std::vector<Rejection>* outRejected,
+                                  const std::vector<UserLabel>* labels, DrumModel* outModel)
 {
     TransientDetector det;
     det.prepare (sampleRate);
     det.setSettings (settings);
+    det.setRecordCandidates (true);
 
-    // pass 1: adaptive reference, collect peaks
+    // pass 1: adaptive reference, collect peaks and every candidate's sound
     det.reset (0);
     std::vector<DetectedHit> hits;
-    constexpr int block = 4096;
-    for (int64_t s = 0; s < length; s += block)
-        det.process (audio + s, (int) std::min<int64_t> (block, length - s), [&] (const DetectedHit& h) { hits.push_back (h); });
+    std::vector<CandidateInfo> cands;
+    for (int64_t i = 0; i < length; ++i)
+    {
+        DetectedHit h;
+        if (det.processSample (audio[i], h)) hits.push_back (h);
+        if (CandidateInfo c; det.takeCandidate (c)) cands.push_back (c);
+    }
 
     float ref = -12.0f;
     SpectralTemplate tmpl;
@@ -193,42 +236,58 @@ std::vector<Trigger> analyseTake (const float* audio, int64_t length, double sam
         tmpl.learnedAtRefDb = ref;
     }
 
-    // pass 2: fixed take reference and fingerprint -> consistent velocities and decisions over the whole take
-    // (and the take's bleed level, re-expressed against the take reference)
+    // the take's bleed level, re-expressed against the take reference
     const float bleedAbs = std::isfinite (det.getBleedLevel()) ? det.getBleedLevel() + det.getVelocityReference() : std::numeric_limits<float>::quiet_NaN();
-    det.setBleedLevel (std::isfinite (bleedAbs) ? std::min (-1.0f, bleedAbs - ref) : std::numeric_limits<float>::quiet_NaN());
-    det.setVelocityReference (ref);
-    det.setSpectralTemplate (tmpl);
-    det.reset (0);
+    const float bleedRel = std::isfinite (bleedAbs) ? std::min (-1.0f, bleedAbs - ref) : std::numeric_limits<float>::quiet_NaN();
+
+    // learn from itself (and the user's corrections), then a self-training round: learn again from what the
+    // learned model decided, and run the final pass with that
+    DrumModel model = learnFromCandidates (cands, ref, tmpl, labels, sampleRate);
     std::vector<Trigger> out;
-    if (outRejected != nullptr) outRejected->clear();
-    if (outLevel != nullptr) outLevel->assign ((size_t) (length / decim + 1), -180.0f);
-    if (outThreshold != nullptr) outThreshold->assign ((size_t) (length / decim + 1), -180.0f);
-    float acc = -180.0f;
-    for (int64_t i = 0; i < length; ++i)
+    for (int round = 0; round < 2; ++round)
     {
-        DetectedHit h;
-        if (det.processSample (audio[i], h))
+        const bool last = round == 1;
+        det.setBleedLevel (bleedRel);
+        det.setVelocityReference (ref);
+        det.setSpectralTemplate (tmpl);
+        det.setDrumModel (model);
+        det.reset (0);
+        out.clear();
+        cands.clear();
+        if (last && outRejected != nullptr) outRejected->clear();
+        if (last && outLevel != nullptr) outLevel->assign ((size_t) (length / decim + 1), -180.0f);
+        if (last && outThreshold != nullptr) outThreshold->assign ((size_t) (length / decim + 1), -180.0f);
+        float acc = -180.0f;
+        for (int64_t i = 0; i < length; ++i)
         {
-            Trigger t;
-            t.position = h.position;
-            t.velocity = h.velocity;
-            t.ghost = h.ghost;
-            out.push_back (t);
+            DetectedHit h;
+            if (det.processSample (audio[i], h))
+            {
+                Trigger t;
+                t.position = h.position;
+                t.velocity = h.velocity;
+                t.ghost = h.ghost;
+                out.push_back (t);
+            }
+            if (CandidateInfo c; det.takeCandidate (c)) { if (! last) cands.push_back (c); }
+            Rejection r;
+            const bool rejected = det.takeRejection (r);
+            if (! last) continue;
+            if (rejected && outRejected != nullptr) outRejected->push_back (r);
+            acc = std::max (acc, det.getLevelDb());
+            if ((i + 1) % decim == 0)
+            {
+                const auto k = (size_t) (i / decim);
+                if (outLevel != nullptr) (*outLevel)[k] = acc;
+                if (outThreshold != nullptr) (*outThreshold)[k] = det.getThresholdDb();
+                acc = -180.0f;
+            }
         }
-        if (outRejected != nullptr)
-            if (Rejection r; det.takeRejection (r)) outRejected->push_back (r);
-        acc = std::max (acc, det.getLevelDb());
-        if ((i + 1) % decim == 0)
-        {
-            const auto k = (size_t) (i / decim);
-            if (outLevel != nullptr) (*outLevel)[k] = acc;
-            if (outThreshold != nullptr) (*outThreshold)[k] = det.getThresholdDb();
-            acc = -180.0f;
-        }
+        if (! last) model = learnFromCandidates (cands, ref, tmpl, labels, sampleRate);
     }
     if (outVelocityRefDb != nullptr) *outVelocityRefDb = ref;
     if (outTemplate != nullptr) *outTemplate = tmpl;
+    if (outModel != nullptr) *outModel = model;
     return out;
 }
 

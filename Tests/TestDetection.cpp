@@ -313,3 +313,52 @@ TEST_CASE ("Detection: Amount and Match controls, rejected hits report a reason"
     CHECK (recovered >= missedByThreshold * 6 / 10);
 }
 
+
+TEST_CASE ("Learning from corrections: a few labelled mistakes fix similar ones elsewhere")
+{
+    // heavy bleed into the snare mic, hard settings: some bleed becomes notes, some quiet hits are missed
+    sig::SessionOptions o;
+    o.seconds = 40;
+    o.bleedScaleDb = 8;
+    o.seed = 9;
+    const auto s = sig::makeMetalSession (o);
+    const auto& x = s.mics[sig::Snare];
+    DetectorSettings ds;
+    ds.instrument = Instrument::Snare;
+    ds.sensitivity = 0.7f;
+    const auto truth = truthOf (s, sig::Snare, true);
+    auto run = [&] (const std::vector<UserLabel>* labels)
+    {
+        std::vector<int64_t> f;
+        for (auto& t : analyseTake (x.data(), (int64_t) x.size(), s.sr, ds, nullptr, nullptr, nullptr, nullptr, 64, nullptr, labels)) f.push_back (t.position);
+        return f;
+    };
+    const auto before = run (nullptr);
+    const auto sb = sig::scoreOnsets (before, truth, s.sr);
+    printScore ("before corrections", sb);
+
+    // the user deletes the first 4 false notes (bleed) and adds the first 3 missed hits
+    std::vector<UserLabel> labels;
+    std::vector<int64_t> falseNotes, missed;
+    const auto tol = (int64_t) (0.01 * s.sr);
+    for (auto p : before) if (std::none_of (truth.begin(), truth.end(), [&] (int64_t t) { return std::llabs (t - p) < tol; })) falseNotes.push_back (p);
+    for (auto t : truth) if (std::none_of (before.begin(), before.end(), [&] (int64_t p) { return std::llabs (t - p) < tol; })) missed.push_back (t);
+    for (size_t i = 0; i < falseNotes.size() && i < 4; ++i) labels.push_back ({ falseNotes[i], false });
+    for (size_t i = 0; i < missed.size() && i < 3; ++i) labels.push_back ({ missed[i], true });
+    std::printf ("    %zu false notes, %zu missed; user labels %zu\n", falseNotes.size(), missed.size(), labels.size());
+
+    const auto after = run (&labels);
+    // score only what the user did NOT touch: did the lesson generalise?
+    std::vector<int64_t> truthRest, afterRest;
+    auto labelled = [&] (int64_t p) { return std::any_of (labels.begin(), labels.end(), [&] (const UserLabel& l) { return std::llabs (l.position - p) < tol; }); };
+    for (auto t : truth) if (! labelled (t)) truthRest.push_back (t);
+    for (auto p : after) if (! labelled (p)) afterRest.push_back (p);
+    std::vector<int64_t> beforeRest;
+    for (auto p : before) if (! labelled (p)) beforeRest.push_back (p);
+    const auto r0 = sig::scoreOnsets (beforeRest, truthRest, s.sr), r1 = sig::scoreOnsets (afterRest, truthRest, s.sr);
+    printScore ("untouched notes, before", r0);
+    printScore ("untouched notes, after", r1);
+    CHECK (falseNotes.size() >= 4);
+    CHECK (r1.falsePos < r0.falsePos);                 // other bleed notes went away too
+    CHECK (r1.truePos >= r0.truePos - 1);              // without losing real hits
+}

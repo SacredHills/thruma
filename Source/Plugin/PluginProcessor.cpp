@@ -16,14 +16,18 @@ namespace
     class TriggerEditAction : public juce::UndoableAction
     {
     public:
-        TriggerEditAction (ThrumaProcessor& p, std::vector<Trigger> before, std::vector<Trigger> after)
-            : proc (p), oldList (std::move (before)), newList (std::move (after)) {}
-        bool perform() override { proc.getTriggers().setAll (newList); proc.publishTriggers(); return true; }
-        bool undo() override    { proc.getTriggers().setAll (oldList); proc.publishTriggers(); return true; }
-        int getSizeInUnits() override { return (int) (oldList.size() + newList.size()) * (int) sizeof (Trigger) + 16; }
+        TriggerEditAction (ThrumaProcessor& p, std::vector<Trigger> before, std::vector<Trigger> after,
+                           std::vector<UserLabel> labelsBefore, std::vector<UserLabel> labelsAfter)
+            : proc (p), oldList (std::move (before)), newList (std::move (after)),
+              oldLabels (std::move (labelsBefore)), newLabels (std::move (labelsAfter)) {}
+        bool perform() override { proc.getTriggers().setAll (newList); proc.setUserLabels (newLabels); proc.publishTriggers(); return true; }
+        bool undo() override    { proc.getTriggers().setAll (oldList); proc.setUserLabels (oldLabels); proc.publishTriggers(); return true; }
+        int getSizeInUnits() override { return (int) (oldList.size() + newList.size()) * (int) sizeof (Trigger)
+                                               + (int) (oldLabels.size() + newLabels.size()) * (int) sizeof (UserLabel) + 16; }
     private:
         ThrumaProcessor& proc;
         std::vector<Trigger> oldList, newList;
+        std::vector<UserLabel> oldLabels, newLabels;
     };
 
     juce::String floatsToBase64 (const std::vector<float>& v)
@@ -47,7 +51,7 @@ namespace
         const auto& d = a.detector; const auto& e = b.detector;
         const auto& p = a.playback; const auto& q = b.playback;
         return same (a.enabled, b.enabled) && same (a.mode, b.mode) && same (a.source, b.source) && same (a.sampleSlot, b.sampleSlot)
-            && same (a.blend, b.blend) && same (a.outputDb, b.outputDb) && same (a.alignMs, b.alignMs)
+            && same (a.blend, b.blend) && same (a.outputDb, b.outputDb) && same (a.alignMs, b.alignMs) && same (a.minVelocity, b.minVelocity)
             && same (d.instrument, e.instrument) && same (d.sensitivity, e.sensitivity) && same (d.ghostSensitivity, e.ghostSensitivity)
             && same (d.retriggerMs, e.retriggerMs) && same (d.doubleHits, e.doubleHits) && same (d.frequencyFocus, e.frequencyFocus)
             && same (d.dynamicRangeDb, e.dynamicRangeDb) && same (d.amount, e.amount) && same (d.match, e.match)
@@ -114,7 +118,10 @@ ThrumaProcessor::~ThrumaProcessor()
     cancelPendingUpdate();
     workers->removeAllJobs (true, 20000);
     workers.reset();
-    kitLoader->removeAllJobs (true, 20000);
+    // the kit loader uses kitManager directly: make it stop at the next file and wait for it - never abandon it
+    // (a big kit loading from a slow disk while the project closes would otherwise crash the host)
+    kitManager.abortLoading();
+    kitLoader->removeAllJobs (true, -1);
     kitLoader.reset();
     for (auto* id : { ids::dbOn, ids::dbReference, ids::repLatency, ids::instrument })
         apvts.removeParameterListener (id, this);
@@ -383,12 +390,18 @@ void ThrumaProcessor::maybeAutoLearn()
     const double sr = currentRate;
     const double seconds = (double) window / sr;
     juce::WeakReference<ThrumaProcessor> weak (this);
+    // the user's corrections inside this window (capture index = timeline - origin)
+    std::vector<UserLabel> labels;
+    const auto org = capture.origin.load();
+    for (auto l : userLabels) { l.position -= org + from; if (org >= 0 && l.position >= 0 && l.position < window) labels.push_back (l); }
 
-    workers->addJob ([weak, target, ref, rs, ds, learnDebleed, sr, seconds]
+    workers->addJob ([weak, target, ref, rs, ds, learnDebleed, sr, seconds, labels]
     {
         float refDb = -150.0f;
         SpectralTemplate tmpl;
-        const auto hits = analyseTake (target->data(), (int64_t) target->size(), sr, rs.detector, &refDb, &tmpl);
+        DrumModel model;
+        const auto hits = analyseTake (target->data(), (int64_t) target->size(), sr, rs.detector, &refDb, &tmpl, nullptr, nullptr, 64, nullptr,
+                                       labels.empty() ? nullptr : &labels, &model);
         std::unique_ptr<DebleedAnalysis> deb;
         if (learnDebleed && hits.size() >= 2)
         {
@@ -397,7 +410,7 @@ void ThrumaProcessor::maybeAutoLearn()
             deb = std::make_unique<DebleedAnalysis> (thruma::analyseDebleed (target->data(), (int) target->size(), cands, sr,
                                                                              ds.instrument, ds.sensitivity));
         }
-        juce::MessageManager::callAsync ([weak, nHits = (int) hits.size(), refDb, tmpl, deb = std::shared_ptr<DebleedAnalysis> (std::move (deb)), seconds]
+        juce::MessageManager::callAsync ([weak, nHits = (int) hits.size(), refDb, tmpl, model, deb = std::shared_ptr<DebleedAnalysis> (std::move (deb)), seconds]
         {
             auto* self = weak.get();
             if (self == nullptr) return;
@@ -407,6 +420,7 @@ void ThrumaProcessor::maybeAutoLearn()
                 auto lm = std::make_unique<LiveDetectionModel>();
                 lm->refDb = refDb;
                 lm->tmpl = tmpl;
+                lm->model = model;
                 self->liveModelPublisher.publish (std::move (lm));
                 self->markStateChanged();
             }
@@ -436,6 +450,7 @@ void ThrumaProcessor::readParameters (ReplaceSettings& rs, DebleedSettings& ds, 
     rs.detector.frequencyFocus = v (ids::repFocus) > 0.5f;
     rs.detector.amount = v (ids::repAmount) * 0.01f;
     rs.detector.match = 1.0f - v (ids::repMatch) * 0.01f;   // Tolerance up = looser match
+    rs.minVelocity = v (ids::repMinVel) > 0.5f ? (v (ids::repMinVel) - 0.5f) / 127.0f : 0.0f;   // velocity v plays at MIDI round(v*127)
     rs.detector.dynamicRangeDb = v (ids::repDynRange);
     rs.playback.velocityResponse = v (ids::repVelResp) * 0.01f;
     rs.playback.dynamicRangeDb = v (ids::repDynRange);
@@ -627,6 +642,7 @@ void ThrumaProcessor::processChunk (juce::AudioBuffer<float>& buffer, int start,
         // a learned detection model belongs to one instrument
         replace.getDetector().setVelocityReference (-1000.0f);
         replace.getDetector().setSpectralTemplate ({});
+        replace.getDetector().setDrumModel ({});
         appliedLiveModelSeq = 0;
         lastInstrument = rs.detector.instrument;
     }
@@ -651,6 +667,7 @@ void ThrumaProcessor::processChunk (juce::AudioBuffer<float>& buffer, int start,
         // learned values only seed the live detector: it keeps adapting, so it can never get "stuck"
         replace.getDetector().seedVelocityReference (lm->object->refDb);
         replace.getDetector().seedSpectralTemplate (lm->object->tmpl);
+        replace.getDetector().setDrumModel (lm->object->model);
         appliedLiveModelSeq = lm->seq;
     }
 
@@ -811,6 +828,7 @@ void ThrumaProcessor::processChunk (juce::AudioBuffer<float>& buffer, int start,
                      {
                          if (! h.fromMidi && rs.source == TriggerSource::Live && engineTimeline >= 0 && numHeld < (int) heldHits.size())
                              heldHits[(size_t) numHeld++] = { engineTimeline + h.onsetOffset, h.velocity, h.ghost };
+                         if (h.muted) return;   // below the velocity threshold: shown on the lane, not played / sent
                          hitCounter.fetch_add (1, std::memory_order_relaxed);
                          lastHitVelocity.store (h.velocity, std::memory_order_relaxed);
                          if (! midiOutOn || h.fromMidi || kit == nullptr || numPending + 2 > (int) pendingNotes.size()) return;
@@ -1039,20 +1057,56 @@ void ThrumaProcessor::syncMixer (bool userChange)
     mixer.anySolo.store (anySolo);
 }
 
-void ThrumaProcessor::commitTriggerEdit (std::vector<Trigger> newList, const juce::String& actionName, bool userEdit)
+void ThrumaProcessor::commitTriggerEdit (std::vector<Trigger> newList, const juce::String& actionName, bool userEdit,
+                                         const std::vector<UserLabel>* replaceLabels, bool joinLastStep)
 {
+    auto labels = replaceLabels != nullptr ? *replaceLabels : userLabels;
     if (userEdit)
     {
+        const auto near = (int64_t) (0.004 * currentRate), sameHit = (int64_t) (0.03 * currentRate);
+        auto dropLabelsNear = [&] (int64_t pos)
+        {
+            labels.erase (std::remove_if (labels.begin(), labels.end(), [&] (const UserLabel& l) { return std::llabs (l.position - pos) <= near; }),
+                          labels.end());
+        };
         // lock everything the user added or changed, and play back the edited list from now on
         for (auto& t : newList)
         {
             const auto* old = triggers.find (t.id);
             if (old == nullptr || old->position != t.position || std::abs (old->velocity - t.velocity) > 1.0e-6f)
                 t.locked = true;
+            // a note the user added (or moved onto a hit): this is the drum
+            if (old == nullptr || old->position != t.position) { dropLabelsNear (t.position); labels.push_back ({ t.position, true }); }
         }
+        // a note Thruma found that the user deleted: this was not the drum (bleed). Deleting one of the user's own
+        // notes just takes back that lesson. Moving a note is not a deletion.
+        for (const auto& o : triggers.getAll())
+        {
+            if (std::any_of (newList.begin(), newList.end(), [&] (const Trigger& t) { return t.id == o.id; })) continue;
+            dropLabelsNear (o.position);
+            const bool moved = std::any_of (newList.begin(), newList.end(), [&] (const Trigger& t) { return std::llabs (t.position - o.position) <= sameHit && t.locked; });
+            if (! o.locked && ! moved) labels.push_back ({ o.position, false });
+        }
+        std::sort (labels.begin(), labels.end(), [] (const UserLabel& a, const UserLabel& b) { return a.position < b.position; });
+        if (labels.size() > 2000) labels.erase (labels.begin(), labels.begin() + (long) (labels.size() - 2000));
     }
-    undoManager.beginNewTransaction (actionName);
-    undoManager.perform (new TriggerEditAction (*this, triggers.getAll(), std::move (newList)));
+    if (! joinLastStep) undoManager.beginNewTransaction (actionName);
+    undoManager.perform (new TriggerEditAction (*this, triggers.getAll(), std::move (newList), userLabels, std::move (labels)));
+}
+
+void ThrumaProcessor::setUserLabels (std::vector<UserLabel> l)
+{
+    if (l == userLabels) return;
+    userLabels = std::move (l);
+    markStateChanged();   // with imported / analysed audio the timer re-analyses (the labels are part of the key)
+}
+
+juce::String ThrumaProcessor::getLearnSummary() const
+{
+    int added = 0, deleted = 0;
+    for (auto& l : userLabels) (l.isDrum ? added : deleted)++;
+    if (added + deleted == 0) return {};
+    return "Learning from your edits: " + juce::String (added) + " added, " + juce::String (deleted) + " deleted";
 }
 
 void ThrumaProcessor::publishTriggers()
@@ -1123,7 +1177,8 @@ void ThrumaProcessor::clearAll()
     previewPlaying.store (false);
     dropOfflineAudio();
     clearMidiFile();
-    commitTriggerEdit ({}, "Clear", false);
+    const std::vector<UserLabel> none;
+    commitTriggerEdit ({}, "Clear", false, &none);   // the corrections belonged to that audio
     clearCapture();
     if (auto* src = apvts.getParameter (ids::repSource))
         src->setValueNotifyingHost (src->convertTo0to1 ((float) TriggerSource::Live));
@@ -1220,8 +1275,10 @@ bool ThrumaProcessor::exportMidi (const juce::File& file) const
     const int note = kit != nullptr ? kit->slots[(size_t) slot].midiNote : getProfile ((Instrument) slot).defaultMidiNote;
 
     std::vector<MidiBeatNote> notes;
+    const int minVel = (int) apvts.getRawParameterValue (ids::repMinVel)->load();
     for (auto& t : triggers.getAll())
-        notes.push_back ({ beatAt (t.position), note, velocityToMidi (t.velocity) });
+        if (velocityToMidi (t.velocity) >= minVel)   // notes below the velocity threshold are left out
+            notes.push_back ({ beatAt (t.position), note, velocityToMidi (t.velocity) });
     const auto bytes = writeMidiFileBeats (notes, lastBpm.load(), 960, 0.1, std::string ("Thruma ") + getInstrumentName ((Instrument) slot));
     file.deleteFile();
     return file.replaceWithData (bytes.data(), bytes.size());
@@ -1351,6 +1408,10 @@ juce::String ThrumaProcessor::detectionSettingsKey() const
     for (auto* id : { ids::instrument, ids::repSens, ids::repGhost, ids::repRetrig, ids::repDouble, ids::repFocus, ids::repDynRange,
                       ids::repAmount, ids::repMatch })
         if (auto* v = apvts.getRawParameterValue (id)) k << juce::String (v->load(), 4) << ";";
+    // the user's corrections are part of what an analysis learned from
+    uint64_t h = 1469598103934665603ull;
+    for (auto& l : userLabels) h = (h ^ (uint64_t) (l.position * 2 + (l.isDrum ? 1 : 0))) * 1099511628211ull;
+    k << "L" << juce::String::toHexString ((juce::int64) h);
     return k;
 }
 
@@ -1368,24 +1429,49 @@ void ThrumaProcessor::runOfflineAnalysis (bool initial, std::function<void (cons
     const auto name = offlineName;
     juce::WeakReference<ThrumaProcessor> weak (this);
 
-    workers->addJob ([weak, audio, origin, sr, rs, key, name, initial, onDone, restoreOnly]
+    std::vector<UserLabel> labels;
+    for (auto l : userLabels) { l.position -= origin; if (l.position >= 0 && l.position < (int64_t) audio->size()) labels.push_back (l); }
+    const auto labelsAbs = userLabels;
+    workers->addJob ([weak, audio, origin, sr, rs, key, name, initial, onDone, restoreOnly, labels, labelsAbs]
     {
         auto level = std::make_shared<std::vector<float>>();
         auto thr = std::make_shared<std::vector<float>>();
         float refDb = -150.0f;
         SpectralTemplate tmpl;
+        DrumModel model;
         auto rejected = std::make_shared<std::vector<Rejection>>();
         auto found = std::make_shared<std::vector<Trigger>> (analyseTake (audio->data(), (int64_t) audio->size(), sr, rs.detector,
-                                                                         &refDb, &tmpl, level.get(), thr.get(), kEnvBin, rejected.get()));
+                                                                         &refDb, &tmpl, level.get(), thr.get(), kEnvBin, rejected.get(),
+                                                                         labels.empty() ? nullptr : &labels, &model));
         for (auto& t : *found) t.position += origin;
-        juce::MessageManager::callAsync ([weak, audio, origin, level, thr, found, key, name, initial, onDone, refDb, restoreOnly, rejected]
+        // notes the user deleted stay deleted
+        {
+            const auto keep = (int64_t) (0.01 * sr);
+            found->erase (std::remove_if (found->begin(), found->end(), [&] (const Trigger& t)
+            {
+                return std::any_of (labelsAbs.begin(), labelsAbs.end(), [&] (const UserLabel& l) { return ! l.isDrum && std::llabs (l.position - t.position) <= keep; });
+            }), found->end());
+        }
+        juce::MessageManager::callAsync ([weak, audio, origin, level, thr, found, key, name, initial, onDone, refDb, restoreOnly, rejected, model, tmpl]
         {
             auto* self = weak.get();
             if (self == nullptr) return;
             self->analysing.store (false);
             if (self->offlineAudio != audio) return;   // superseded (cleared or replaced meanwhile)
+            const bool learnedNow = model.userDrum != self->lastLearnUserDrum || model.userBleed != self->lastLearnUserBleed;
             self->analysedKey = key;
+            self->lastLearnUserDrum = model.userDrum;
+            self->lastLearnUserBleed = model.userBleed;
             if (refDb > -140.0f) self->offlineRefDb = refDb;
+            if (refDb > -140.0f && model.hasDrum())
+            {
+                // live detection (playing from the DAW) uses what Analyze learned, too
+                auto lm = std::make_unique<LiveDetectionModel>();
+                lm->refDb = refDb;
+                lm->tmpl = tmpl;
+                lm->model = model;
+                self->liveModelPublisher.publish (std::move (lm));
+            }
             self->triggerPoints.clear();
             for (const auto& rj : *rejected)
                 self->triggerPoints.push_back ({ rj.position + origin, rj.velocity, rj.peakDb, rj.thresholdDb, rj.reason });
@@ -1443,8 +1529,13 @@ void ThrumaProcessor::runOfflineAnalysis (bool initial, std::function<void (cons
                     if (! clash) next.push_back (t);
                 }
                 std::sort (next.begin(), next.end(), [] (const Trigger& a, const Trigger& b) { return a.position < b.position; });
-                self->commitTriggerEdit (std::move (next), "Re-analyse", false);
-                msg = "Re-analysed with the new settings: " + juce::String ((int) self->triggers.size()) + " notes.";
+                const int before = (int) self->triggers.size();
+                // re-analysing because of the user's edit belongs to that edit: one undo step takes back both
+                self->commitTriggerEdit (std::move (next), "Re-analyse", false, nullptr, learnedNow);
+                const bool learned = learnedNow;
+                msg = learned ? "Learned from your edits and re-analysed: " + juce::String ((int) self->triggers.size()) + " notes ("
+                                    + (self->triggers.size() >= (size_t) before ? "+" : "") + juce::String ((int) self->triggers.size() - before) + ")."
+                              : "Re-analysed with the new settings: " + juce::String ((int) self->triggers.size()) + " notes.";
             }
             if (onDone) onDone (msg);
         });
@@ -1586,6 +1677,12 @@ void ThrumaProcessor::getStateInformation (juce::MemoryBlock& destData)
     juce::ValueTree trig ("TRIGGERS");
     const auto bytes = triggers.serialise();
     trig.setProperty ("data", juce::Base64::toBase64 (bytes.data(), bytes.size()), nullptr);
+    if (! userLabels.empty())
+    {
+        juce::String lab;
+        for (auto& l : userLabels) lab << (l.isDrum ? "+" : "-") << juce::String ((juce::int64) l.position) << " ";
+        trig.setProperty ("labels", lab.trimEnd(), nullptr);
+    }
     if (const auto* lm = liveModelPublisher.getLatest())
     {
         trig.setProperty ("refDb", lm->refDb, nullptr);
@@ -1668,6 +1765,10 @@ void ThrumaProcessor::setStateInformation (const void* data, int sizeInBytes)
         juce::MemoryOutputStream mo;
         if (juce::Base64::convertFromBase64 (mo, trig.getProperty ("data").toString()))
             triggers.deserialise (static_cast<const uint8_t*> (mo.getData()), mo.getDataSize());
+        std::vector<UserLabel> labels;
+        for (auto& tok : juce::StringArray::fromTokens (trig.getProperty ("labels").toString(), " ", {}))
+            if (tok.length() > 1) labels.push_back ({ tok.substring (1).getLargeIntValue(), tok[0] == '+' });
+        userLabels = std::move (labels);
         publishTriggers();
         if (trig.hasProperty ("refDb"))
         {

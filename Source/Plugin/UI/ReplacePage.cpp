@@ -211,7 +211,13 @@ void ReplacePage::showAdvanced()
 
 void ReplacePage::timerCallback()
 {
-    hits.setText (juce::String ((int) proc.getTriggers().size()) + " notes", juce::dontSendNotification);
+    {
+        const int mv = (int) proc.apvts.getRawParameterValue (ids::repMinVel)->load();
+        int muted = 0;
+        if (mv > 0) for (auto& t : proc.getTriggers().getAll()) muted += velocityToMidi (t.velocity) < mv ? 1 : 0;
+        hits.setText (juce::String ((int) proc.getTriggers().size() - muted) + " notes" + (muted > 0 ? " (" + juce::String (muted) + " muted)" : juce::String()),
+                      juce::dontSendNotification);
+    }
     const auto src = (TriggerSource) (int) proc.apvts.getRawParameterValue (ids::repSource)->load();
     const auto slot = proc.getKitManager().getSlot (currentSlot());
     int files = 0;
@@ -243,10 +249,12 @@ void ReplacePage::timerCallback()
         default: s << "Waiting for playback..."; break;
     }
     s << "\n\n";
+    if (const auto learn = proc.getLearnSummary(); learn.isNotEmpty()) s << learn << ".\n\n";
     if (finalizeBtn.getToggleState() != (src == TriggerSource::Edited))
         finalizeBtn.setToggleState (src == TriggerSource::Edited, juce::dontSendNotification);
     if (off != OS::None)
-        s << "Change Sensitivity or drag the threshold: the notes are re-analysed (hand-edited notes stay). "
+        s << "Change a setting or drag the threshold: the notes are re-analysed. Thruma learns from your edits: "
+             "add a missed hit or delete a wrong note and it re-analyses the rest the same way (your edits stay). "
              "Click Finalize to go back to live detection.\n\n";
     else
         s << (src == TriggerSource::Edited ? "FINALIZED: these notes play back exactly as shown. Click Finalize again to detect live."

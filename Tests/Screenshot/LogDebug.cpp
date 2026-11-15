@@ -364,6 +364,74 @@ int main()
         check (pe->getUserLabels().empty(), "...and the one before");
     }
 
+    // ---- 3e) live mode: note edits are heard right away (no Finalize needed) ----
+    {
+        std::unique_ptr<ThrumaProcessor> pv (dynamic_cast<ThrumaProcessor*> (createPluginFilter()));
+        PH phv; phv.playing = true; pv->setPlayHead (&phv); pv->prepareToPlay (48000.0, 512);
+        pv->getKitManager().assignFiles ((int) Instrument::Snare, { click });
+        pv->rebuildKit();
+        if (auto* prm = pv->apvts.getParameter (ids::repBlend)) prm->setValueNotifyingHost (1.0f);   // Blend 100 % = replacement only
+        if (auto* prm = pv->apvts.getParameter (ids::instrument)) prm->setValueNotifyingHost (prm->convertTo0to1 ((float) (int) Instrument::Snare));
+        pump (200);
+        std::mt19937 rngv (5); std::uniform_real_distribution<float> uv (-1, 1);
+        std::vector<int64_t> hitAt;
+        for (int64_t t = 24000; t < 48000 * 6; t += 24000) hitAt.push_back (t + 211);
+        const int lat = pv->getLatencySamples();
+        auto playPass = [&]
+        {
+            std::vector<int64_t> outAt;
+            bool inHit = false; int64_t quiet = 0;
+            juce::AudioBuffer<float> b (2, 512); juce::MidiBuffer m;
+            for (int64_t pos = 0; pos < 48000 * 6 + 4096; pos += 512)
+            {
+                phv.pos = pos; m.clear();
+                for (int i = 0; i < 512; ++i)
+                {
+                    float v = 0.0f;
+                    for (auto h : hitAt) { const int64_t k = pos + i - h; if (k >= 0 && k < 9600) v += (float) (0.6 * std::exp (-(double) k / 1900.0)) * uv (rngv); }
+                    b.setSample (0, i, v); b.setSample (1, i, v);
+                }
+                pv->processBlock (b, m);
+                for (int i = 0; i < 512; ++i)
+                {
+                    const float o = std::abs (b.getSample (0, i));
+                    if (! inHit && o > 0.05f) { outAt.push_back (pos + i - lat); inHit = true; quiet = 0; }
+                    if (inHit) { if (o < 0.005f) { if (++quiet > 2400) inHit = false; } else quiet = 0; }
+                }
+                if ((pos / 512) % 30 == 0) pump (2);
+            }
+            pump (300);
+            return outAt;
+        };
+        auto heard = [] (const std::vector<int64_t>& outAt, int64_t p) { return std::any_of (outAt.begin(), outAt.end(), [&] (int64_t o) { return std::llabs (o - p) < 240; }); };
+        const auto pass1 = playPass();
+        int heard1 = 0; for (auto h : hitAt) heard1 += heard (pass1, h) ? 1 : 0;
+        // edit while live: delete the 3rd note, turn the 5th down below the velocity threshold, add one in a gap
+        if (auto* prm = pv->apvts.getParameter (ids::repMinVel)) prm->setValueNotifyingHost (prm->convertTo0to1 (20.0f));
+        auto list = pv->getTriggers().getAll();
+        auto findAt = [&] (int64_t p) { for (size_t i = 0; i < list.size(); ++i) if (std::llabs (list[i].position - p) < 480) return (int) i; return -1; };
+        const int i5 = findAt (hitAt[4]);
+        if (i5 >= 0) list[(size_t) i5].velocity = 0.05f;
+        const int i3 = findAt (hitAt[2]);
+        if (i3 >= 0) list.erase (list.begin() + i3);
+        Trigger add; add.position = hitAt[6] + 12000; add.velocity = 0.8f; add.id = 777777;
+        list.push_back (add);
+        std::sort (list.begin(), list.end(), [] (const Trigger& a, const Trigger& b) { return a.position < b.position; });
+        pv->commitTriggerEdit (list, "Edit", true);
+        pump (50);
+        const auto pass2 = playPass();
+        bool othersHeard = true;
+        for (size_t k = 0; k < hitAt.size(); ++k) if (k != 2 && k != 4) othersHeard = othersHeard && heard (pass2, hitAt[k]);
+        check (heard1 >= (int) hitAt.size() - 1 && i3 >= 0 && i5 >= 0, "live: " + juce::String (heard1) + " of " + juce::String ((int) hitAt.size()) + " hits heard on the first pass");
+        check (! heard (pass2, hitAt[2]), "live: a deleted note is silent on the next pass (no Finalize needed)");
+        check (! heard (pass2, hitAt[4]), "live: a note turned down below the velocity threshold is silent");
+        check (heard (pass2, add.position), "live: an added note plays");
+        check (othersHeard, "live: the other hits still play");
+        bool deletedBack = false;
+        for (auto& t : pv->getTriggers().getAll()) deletedBack = deletedBack || std::llabs (t.position - hitAt[2]) < 480;
+        check (! deletedBack, "live: the deleted note does not come back in the list when that part plays again");
+    }
+
     // ---- 4) instrument with the main input switched off (Studio One): both channels, sidechain as the drum ----
     {
         std::unique_ptr<ThrumaProcessor> p3 (dynamic_cast<ThrumaProcessor*> (createPluginFilter()));
@@ -413,7 +481,7 @@ int main()
         // reported latency, so the output must come exactly that much after the hit - not earlier, not later.
         // And the notes Thruma logs must sit on the hit's song position.
         {
-            if (auto* prm = p3->apvts.getParameter (ids::repBlend)) prm->setValueNotifyingHost (0.0f);   // replacement only
+            if (auto* prm = p3->apvts.getParameter (ids::repBlend)) prm->setValueNotifyingHost (1.0f);   // Blend 100 % = replacement only
             pump (50);
             const int lat = p3->getLatencySamples();
             const int64_t base = 220 * 512 + 48000 * 4;

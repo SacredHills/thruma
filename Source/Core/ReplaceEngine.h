@@ -43,6 +43,7 @@ struct ReplaceHitInfo
     int onsetOffset = 0; // live hits: onset relative to the start of this input block (usually negative)
     bool ghost = false;
     bool muted = false;  // below the velocity threshold: logged and shown, but not played or sent as MIDI
+    bool fromList = false;   // a note from the (edited) note list, not a fresh detection
 };
 
 struct MidiTrigger
@@ -124,7 +125,14 @@ void ReplaceEngine::process (float* const* io, int numCh, int n, int64_t timelin
         if (hit && settings.enabled && settings.source == TriggerSource::Live)
         {
             const int off = (int) (h.position - blockStart) + lookahead + alignShift;
-            const bool muted = h.velocity < settings.minVelocity;
+            bool muted = h.velocity < settings.minVelocity;
+            // the user's edits apply while live, too: where they edited a note, that note plays instead (below);
+            // where they deleted one, nothing plays
+            if (triggers != nullptr && timelinePos >= 0)
+            {
+                const int64_t tl = timelinePos + (h.position - blockStart);
+                if (triggers->lockedNear (tl, (int64_t) (0.03 * sr)) || triggers->deletedNear (tl, (int64_t) (0.01 * sr))) muted = true;
+            }
             if (! muted) scheduleHit (kit, kitSeq, detectedSlot, h.velocity, std::max (0, off));
             onHit (ReplaceHitInfo { detectedSlot, h.velocity, std::max (0, off), false, (int) (h.position - blockStart), h.ghost, muted });
         }
@@ -132,18 +140,22 @@ void ReplaceEngine::process (float* const* io, int numCh, int n, int64_t timelin
     inPos += n;
     scope.referenceDb.store (detector.getVelocityReference(), std::memory_order_relaxed);
 
-    // 2) edited triggers on the host timeline
-    if (settings.enabled && settings.source == TriggerSource::Edited && triggers != nullptr && timelinePos >= 0)
+    // 2) edited triggers on the host timeline (in Live mode: only the notes the user added or changed)
+    const bool liveEdits = settings.source == TriggerSource::Live;
+    if (settings.enabled && (settings.source == TriggerSource::Edited || liveEdits) && triggers != nullptr && timelinePos >= 0)
     {
         const int64_t from = timelinePos - lookahead - alignShift;
         for (size_t t = triggers->lowerBound (from); t < triggers->triggers.size(); ++t)
         {
             const auto& tr = triggers->triggers[t];
             if (tr.position >= from + n) break;
+            if (liveEdits && ! tr.locked) continue;
             const int off = (int) (tr.position - from);
             if (tr.velocity < settings.minVelocity) continue;   // below the velocity threshold
             scheduleHit (kit, kitSeq, detectedSlot, tr.velocity, off);
-            onHit (ReplaceHitInfo { detectedSlot, tr.velocity, off, false });
+            ReplaceHitInfo info { detectedSlot, tr.velocity, off, false };
+            info.fromList = true;
+            onHit (info);
         }
     }
 

@@ -344,6 +344,10 @@ void ThrumaProcessor::drainHitLog()
                 continue;
             }
             if (const auto* near = triggers.findNearest (e.a, dedupe); near != nullptr && near->locked) continue;
+            // a note the user deleted stays deleted when that part plays again
+            const auto keep = (int64_t) (0.01 * currentRate);
+            if (std::any_of (userLabels.begin(), userLabels.end(), [&] (const UserLabel& l) { return ! l.isDrum && std::llabs (l.position - e.a) <= keep; }))
+                continue;
             triggers.add (e.a, e.velocity, e.ghost);
         }
     };
@@ -826,7 +830,7 @@ void ThrumaProcessor::processChunk (juce::AudioBuffer<float>& buffer, int start,
     replace.process (ch, nch, n, engineTimeline, kit, kitSeq, snap, midiTriggers.data(), numMidi,
                      [&] (const ReplaceHitInfo& h)
                      {
-                         if (! h.fromMidi && rs.source == TriggerSource::Live && engineTimeline >= 0 && numHeld < (int) heldHits.size())
+                         if (! h.fromMidi && ! h.fromList && rs.source == TriggerSource::Live && engineTimeline >= 0 && numHeld < (int) heldHits.size())
                              heldHits[(size_t) numHeld++] = { engineTimeline + h.onsetOffset, h.velocity, h.ghost };
                          if (h.muted) return;   // below the velocity threshold: shown on the lane, not played / sent
                          hitCounter.fetch_add (1, std::memory_order_relaxed);
@@ -1114,6 +1118,8 @@ void ThrumaProcessor::publishTriggers()
     markStateChanged();
     auto snap = std::make_unique<TriggerSnapshot>();
     snap->triggers = triggers.getAll();
+    for (auto& l : userLabels) if (! l.isDrum) snap->deleted.push_back (l.position);
+    std::sort (snap->deleted.begin(), snap->deleted.end());
     triggerPublisher.publish (std::move (snap));
 }
 

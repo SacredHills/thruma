@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <string>
 #include <vector>
+#include <algorithm>
 
 namespace thruma
 {
@@ -69,7 +70,20 @@ private:
 struct TriggerSnapshot
 {
     std::vector<Trigger> triggers;   // sorted by position
+    std::vector<int64_t> deleted;    // where the user deleted a note Thruma found (sorted)
     size_t lowerBound (int64_t p) const noexcept;
+    /** A user-edited (locked) note within +-range of p? */
+    bool lockedNear (int64_t p, int64_t range) const noexcept
+    {
+        for (size_t i = lowerBound (p - range); i < triggers.size() && triggers[i].position <= p + range; ++i)
+            if (triggers[i].locked) return true;
+        return false;
+    }
+    bool deletedNear (int64_t p, int64_t range) const noexcept
+    {
+        auto it = std::lower_bound (deleted.begin(), deleted.end(), p - range);
+        return it != deleted.end() && *it <= p + range;
+    }
 };
 
 /** Offline detection over a whole take with take-normalised velocities (two passes). */

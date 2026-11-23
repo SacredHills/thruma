@@ -166,6 +166,18 @@ Thruma is a multi-output instrument: besides **Main** it has 16 extra stereo out
 
 ---
 
+## CREATE
+
+Turn your own recordings into samples: record a drum hit by hit (soft to hard, a few of each), and Thruma cuts out every hit, sorts them into velocity layers and saves them as a TDE.
+
+1. **Bring in the recording:** **Import Audio...** (or drop files on the page; each file is its own recording), or **Use Track Audio** to take what Thruma has heard, imported or analysed on the REPLACE page - put Thruma on the track with your recorded hits and play it (in RAVENYR, Analyze reads the whole track).
+2. **Cutting:** choose the **Drum** (used to find its hits, and what the TDE is saved as). **Sensitivity** sets how quiet a hit can be and still be cut out. Each sample starts just before its attack and ends once it has rung out (or the next hit starts; those are marked with an orange end and faded), at most the **Longest sample**. **Fade out** puts a short fade at every end.
+3. **Check:** the cuts are shaded on the waveform (brighter = louder layer, V1 = softest). **Click** one to hear it, **double-click** (or Delete / X) to leave it out or put it back; right-click for a menu; arrow keys step through them. Scroll to zoom, drag to move.
+4. **Velocity layers:** **Auto** puts hits of about the same loudness in one layer (as round robins); a number makes exactly that many layers with the same number of hits each. The summary shows the layers and round robins.
+5. **Save:** **Save TDE...** (one file with all layers and round robins), **Save All as TDE...** (every recording, one TDE each, into a folder), or **Load onto <drum>** to use them right away (the drum keeps its MIDI note and mixer settings). The cut WAV files are kept in `Documents/Thruma/Made/<name>`.
+
+The recordings stay on the page while the plugin is open (they are not saved with the project; the TDE is what you keep).
+
 ## MIDI
 - On a MIDI / instrument track, the track's MIDI clips play the kit (Thruma is a drum sample player there).
 - Whenever MIDI plays the kit (MIDI notes coming in, or an imported MIDI file playing), Thruma is only a sample player: audio tracking and replacing pause, any audio input passes through untouched and MIDI-played samples play at full level (Blend does not apply). Tracking resumes two seconds after the MIDI stops.

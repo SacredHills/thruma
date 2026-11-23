@@ -7,6 +7,7 @@
 #include "UI/SamplesPage.h"
 #include "UI/PlayerPage.h"
 #include "UI/MixerPage.h"
+#include "UI/CreatePage.h"
 
 namespace thruma
 {
@@ -40,10 +41,11 @@ private:
     juce::TooltipWindow tooltips { this, 700 };
 
     static constexpr int kHeaderH = 64;
-    static constexpr int kNumTabs = 5;     // index: 0 DEBLEED, 1 REPLACE, 2 SAMPLES, 3 PLAYER, 4 MIXER (saved in projects)
+    static constexpr int kNumTabs = 6;     // index: 0 DEBLEED, 1 REPLACE, 2 SAMPLES, 3 PLAYER, 4 MIXER, 5 CREATE (saved in projects)
     std::array<juce::TextButton, kNumTabs> tabs;
     ui::PlayerPage playerPage;
     ui::MixerPage mixerPage;
+    ui::CreatePage createPage;
     ui::ReplacePage replacePage;
     ui::DebleedPage debleedPage;
     ui::SamplesPage samplesPage;

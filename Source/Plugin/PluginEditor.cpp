@@ -5,13 +5,13 @@ namespace thruma
 {
 
 ThrumaEditor::ThrumaEditor (ThrumaProcessor& p)
-    : AudioProcessorEditor (p), proc (p), playerPage (p), mixerPage (p), replacePage (p), debleedPage (p), samplesPage (p)
+    : AudioProcessorEditor (p), proc (p), playerPage (p), mixerPage (p), createPage (p), replacePage (p), debleedPage (p), samplesPage (p)
 {
     setLookAndFeel (&lnf);
     logo = juce::ImageCache::getFromMemory (BinaryData::logo_png, BinaryData::logo_pngSize);
     juce::LookAndFeel::setDefaultLookAndFeel (&lnf);
 
-    const char* names[] = { "DEBLEED", "REPLACE", "SAMPLES", "PLAYER", "MIXER" };
+    const char* names[] = { "DEBLEED", "REPLACE", "SAMPLES", "PLAYER", "MIXER", "CREATE" };
     for (int i = 0; i < kNumTabs; ++i)
     {
         auto& t = tabs[(size_t) i];
@@ -25,6 +25,7 @@ ThrumaEditor::ThrumaEditor (ThrumaProcessor& p)
     addChildComponent (samplesPage);
     addChildComponent (playerPage);
     addChildComponent (mixerPage);
+    addChildComponent (createPage);
     playerPage.onEditSlot = [this] (int slot) { showTab (2); samplesPage.selectSlot (slot); };
     playerPage.onKitChanged = [this] { samplesPage.selectSlot (samplesPage.getSelectedInstrument()); mixerPage.refresh(); };
     addAndMakeVisible (inMeter);
@@ -64,6 +65,7 @@ void ThrumaEditor::showTab (int index)
     samplesPage.setVisible (index == 2);
     playerPage.setVisible (index == 3);
     mixerPage.setVisible (index == 4);
+    createPage.setVisible (index == 5);
     if (index == 4) mixerPage.refresh();
     if (index == 2) samplesPage.selectSlot (samplesPage.getSelectedInstrument());
 }
@@ -96,9 +98,10 @@ void ThrumaEditor::resized()
 {
     auto r = getLocalBounds();
     auto header = r.removeFromTop (kHeaderH);
-    const int tabW = 108, tabH = 32;
+    // tabs centred, narrower on small windows so the logo and the meters keep their room
+    const int tabH = 32, tabW = juce::jlimit (78, 108, (getWidth() - 2 * 200 - 6 * (kNumTabs - 1)) / kNumTabs);
     auto tabArea = header.withSizeKeepingCentre (tabW * kNumTabs + 6 * (kNumTabs - 1), tabH);
-    for (int i : { 3, 0, 1, 2, 4 })   // shown: PLAYER, DEBLEED, REPLACE, SAMPLES, MIXER
+    for (int i : { 3, 0, 1, 2, 5, 4 })   // shown: PLAYER, DEBLEED, REPLACE, SAMPLES, CREATE, MIXER
     {
         tabs[(size_t) i].setBounds (tabArea.removeFromLeft (tabW));
         tabArea.removeFromLeft (6);
@@ -111,9 +114,9 @@ void ThrumaEditor::resized()
     right.removeFromRight (12);
     hitLed.setBounds (right.removeFromRight (22));
     right.removeFromRight (10);
-    latencyLabel.setBounds (right.removeFromRight (150));
+    latencyLabel.setBounds (right.removeFromRight (juce::jmin (150, juce::jmax (90, right.getRight() - tabs[4].getRight() - 10))));
 
-    for (juce::Component* p : std::initializer_list<juce::Component*> { &debleedPage, &replacePage, &samplesPage, &playerPage, &mixerPage })
+    for (juce::Component* p : std::initializer_list<juce::Component*> { &debleedPage, &replacePage, &samplesPage, &playerPage, &mixerPage, &createPage })
         p->setBounds (r);
     loading.setBounds (getLocalBounds());
 }

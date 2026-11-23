@@ -2,6 +2,7 @@
 #include "TestSignals.h"
 
 #include "TransientDetector.h"
+#include "SampleSlicer.h"
 #include "DspUtils.h"
 #include "Triggers.h"
 
@@ -361,4 +362,82 @@ TEST_CASE ("Learning from corrections: a few labelled mistakes fix similar ones 
     CHECK (falseNotes.size() >= 4);
     CHECK (r1.falsePos < r0.falsePos);                 // other bleed notes went away too
     CHECK (r1.truePos >= r0.truePos - 1);              // without losing real hits
+}
+
+TEST_CASE ("CREATE: cutting a recording of single hits into samples and velocity layers")
+{
+    // a drummer hitting the snare 24 times at 4 levels (soft to hard), stereo, with some silence between
+    const double sr = 48000.0;
+    const auto snare = sig::snare (sr, 3);
+    std::vector<std::vector<float>> rec (2, std::vector<float> ((size_t) (sr * 30), 0.0f));
+    std::vector<int64_t> truth;
+    std::vector<float> level;
+    sig::Rng r (4);
+    const float levels[] = { 0.12f, 0.25f, 0.5f, 0.95f };
+    int64_t p = (int64_t) (0.5 * sr);
+    for (int k = 0; k < 24; ++k)
+    {
+        const float g = levels[k % 4] * r.range (0.97f, 1.03f);
+        for (size_t i = 0; i < snare.size() && p + (int64_t) i < (int64_t) rec[0].size(); ++i)
+        {
+            rec[0][(size_t) p + i] += g * snare[i];
+            rec[1][(size_t) p + i] += 0.8f * g * snare[i];
+        }
+        truth.push_back (p);
+        level.push_back (g);
+        p += (int64_t) (r.range (0.9f, 1.3f) * sr);
+    }
+    SliceSettings st;
+    st.instrument = Instrument::Snare;
+    auto slices = findSlices (rec, sr, st);
+    int found = 0;
+    for (auto t : truth) found += std::any_of (slices.begin(), slices.end(), [&] (const Slice& s) { return std::llabs (s.onset - t) < 240; }) ? 1 : 0;
+    std::printf ("    %d of %zu hits found (%zu slices)\n", found, truth.size(), slices.size());
+    CHECK (found == (int) truth.size());
+    CHECK (slices.size() == truth.size());
+
+    // each sample starts just before its attack and ends once it has rung out, before the next hit
+    bool shapes = true;
+    for (size_t i = 0; i < slices.size(); ++i)
+    {
+        const auto& s = slices[i];
+        shapes = shapes && s.start <= s.onset && s.onset - s.start <= msToSamples (3.0, sr) && s.end > s.onset + msToSamples (100.0, sr);
+        if (i + 1 < slices.size()) shapes = shapes && s.end <= slices[i + 1].start;
+    }
+    CHECK (shapes);
+
+    // automatic layers: the 4 played levels become 4 layers of 6 round robins
+    const int nAuto = assignLayers (slices, st);
+    std::vector<int> perLayer ((size_t) std::max (1, nAuto), 0);
+    for (auto& s : slices) if (s.layer >= 0) ++perLayer[(size_t) s.layer];
+    std::printf ("    automatic: %d layers:", nAuto);
+    for (auto c : perLayer) std::printf (" %d", c);
+    std::printf ("\n");
+    CHECK (nAuto == 4);
+    CHECK (std::all_of (perLayer.begin(), perLayer.end(), [] (int c) { return c == 6; }));
+    // softer hits in lower layers
+    bool ordered = true;
+    for (size_t i = 0; i < slices.size(); ++i)
+        for (size_t j = 0; j < slices.size(); ++j)
+            if (level[i] < level[j] * 0.8f) ordered = ordered && slices[i].layer <= slices[j].layer;
+    CHECK (ordered);
+
+    // a fixed number, and leaving hits out
+    st.layers = 2;
+    slices[0].include = false;
+    CHECK (assignLayers (slices, st) == 2);
+    CHECK (slices[0].layer == -1);
+
+    // the cut: same channels, fade to silence at the end
+    const auto a = cutSlice (rec, slices[1], sr, st);
+    CHECK (a.size() == 2 && a[0].size() == (size_t) (slices[1].end - slices[1].start));
+    CHECK (std::abs (a[0].back()) < 1.0e-6f && std::abs (a[1].back()) < 1.0e-6f);
+
+    // hits too close together: the earlier one is cut short where the next starts
+    std::vector<std::vector<float>> fast (1, std::vector<float> ((size_t) (sr * 3), 0.0f));
+    for (int k = 0; k < 4; ++k)
+        for (size_t i = 0; i < snare.size() && (size_t) (k * 9600 + 4800) + i < fast[0].size(); ++i) fast[0][(size_t) (k * 9600 + 4800) + i] += 0.8f * snare[i];
+    auto fs = findSlices (fast, sr, st);
+    CHECK (fs.size() == 4);
+    if (fs.size() == 4) CHECK (fs[0].cutShort && fs[0].end <= fs[1].start);
 }

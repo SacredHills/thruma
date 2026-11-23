@@ -1644,6 +1644,28 @@ void ThrumaProcessor::auditionSlot (int slot, float velocity)
     if (wr.blockSize1 > 0) auditionQueue[(size_t) wr.startIndex1] = { slot, juce::jlimit (0.05f, 1.0f, velocity) };
 }
 
+bool ThrumaProcessor::getTrackAudio (MakerSource& out) const
+{
+    const auto len = capture.length.load();
+    const auto first = std::clamp<int64_t> (capture.firstIndex.load(), 0, len);
+    if (capture.capacity == 0 || len - first < (int64_t) (0.05 * currentRate)) return false;
+    out = {};
+    out.name = offlineName.isNotEmpty() ? offlineName : juce::String ("Track");
+    out.sampleRate = capture.sampleRate > 0.0 ? capture.sampleRate : currentRate;
+    out.audio.emplace_back (capture.data[0].begin() + first, capture.data[0].begin() + len);
+    return true;
+}
+
+void ThrumaProcessor::previewAudio (std::vector<std::vector<float>> audio, double sampleRate)
+{
+    if (audio.empty() || audio[0].empty()) return;
+    auto s = SampleData::create ("preview", "preview", std::move (audio), sampleRate);
+    auto item = std::make_unique<PreviewItem>();
+    item->sample = std::abs (sampleRate - currentRate) > 0.5 ? s->withPlaybackRate (currentRate) : s;
+    item->gain = 0.8f;
+    previewPublisher.publish (std::move (item));
+}
+
 void ThrumaProcessor::previewSample (const juce::File& file)
 {
     auto item = std::make_unique<PreviewItem>();

@@ -3,6 +3,7 @@
 #include "Debleed.h"
 #include "HostBridge.h"
 #include "KitManager.h"
+#include "SampleMaker.h"
 #include "LinkHub.h"
 #include "Parameters.h"
 #include "Rcu.h"
@@ -128,6 +129,15 @@ public:
     void previewSample (const juce::File& file);
     /** Player / pads: play a kit slot now, at full level whatever the Blend (message thread). */
     void auditionSlot (int slot, float velocity);
+
+    // --- CREATE page: recordings being cut into samples (kept while the plugin is open; message thread) ---
+    std::vector<std::shared_ptr<MakerSource>> makerSources;
+    SliceSettings makerSettings;
+    int makerSelected = -1;
+    /** The track audio Thruma has heard / imported / analysed (REPLACE's waveform), as a source. */
+    bool getTrackAudio (MakerSource& out) const;
+    /** Play a piece of audio (a cut sample) through the preview voice. */
+    void previewAudio (std::vector<std::vector<float>> audio, double sampleRate);
     /** Which sample each kit slot played last (Player highlights, Samples page). */
     const HitMonitor& getHitMonitor() const { return hitMonitor; }
     /** MIXER: volume / pan / mute / solo per kit slot (from the kit model), and per-slot meters. */

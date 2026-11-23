@@ -432,6 +432,79 @@ int main()
         check (! deletedBack, "live: the deleted note does not come back in the list when that part plays again");
     }
 
+    // ---- 3f) CREATE: a recording of single hits -> cut, layered, saved as TDE, loaded back ----
+    {
+        // 24 snare-like hits at 4 levels, stereo, ~1 s apart
+        auto hitShape = [] (int k) { return (std::sin ((float) k * 0.11f) + 0.4f * std::sin ((float) k * 0.53f)) * std::exp (-(float) k / 2400.0f); };
+        const float lv[] = { 0.12f, 0.25f, 0.5f, 0.95f };
+        auto wavR = writeWav ("thruma_hits.wav", [&] (int i)
+        {
+            const int k = i - 24000;
+            if (k < 0) return 0.0f;
+            const int n = k / 48000, off = k % 48000;
+            return n < 24 ? lv[n % 4] * hitShape (off) : 0.0f;
+        }, 48000 * 26, 48000.0);
+        std::unique_ptr<ThrumaProcessor> pc (dynamic_cast<ThrumaProcessor*> (createPluginFilter()));
+        PH phc; phc.playing = false; pc->setPlayHead (&phc); pc->prepareToPlay (48000.0, 512);
+        MakerSource src;
+        juce::String err;
+        const bool loaded = SampleMaker::load (pc->getKitManager().getFormatManager(), wavR, src, err);
+        SliceSettings st;
+        st.instrument = Instrument::Snare;
+        SampleMaker::slice (src, st);
+        check (loaded && src.slices.size() == 24 && src.numLayers == 4,
+               "CREATE: 24 hits cut from the recording into " + juce::String (src.numLayers) + " velocity layers (" + juce::String ((int) src.slices.size()) + " cuts)");
+        // leave one out, save as TDE
+        src.slices[5].include = false;
+        src.numLayers = assignLayers (src.slices, st);
+        const auto folder = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("thruma_made_test");
+        folder.deleteRecursively();
+        auto model = SampleMaker::writeSamples (src, st, folder, err);
+        int files = 0;
+        for (auto& l : model.layers) files += l.files.size();
+        const auto tde = folder.getSiblingFile ("thruma_made_test.tde");
+        const bool saved = pc->getKitManager().saveModelTde (model, "Snare", "Test hits", tde, err);
+        check (files == 23 && model.layers.size() == 4 && saved, "CREATE: 23 samples written (one left out) and saved as one TDE: " + err);
+        // load the TDE onto the kick of another instance: same layers, the samples are the exact cuts
+        std::unique_ptr<ThrumaProcessor> pd (dynamic_cast<ThrumaProcessor*> (createPluginFilter()));
+        juce::String err2;
+        const bool back = pd->getKitManager().loadSlotTde ((int) Instrument::Kick, tde, err2);
+        const auto slot = pd->getKitManager().getSlot ((int) Instrument::Kick);
+        bool exact = back && slot.layers.size() == 4;
+        if (exact)
+        {
+            // the first file of the loudest layer = the first included loud cut
+            const Slice* first = nullptr;
+            for (auto& sl : src.slices) if (sl.include && sl.layer == 3) { first = &sl; break; }
+            const auto cut = cutSlice (src.audio, *first, src.sampleRate, st);
+            std::unique_ptr<juce::AudioFormatReader> rd (pd->getKitManager().getFormatManager().createReaderFor (slot.layers[3].files[0]));
+            juce::AudioBuffer<float> b (1, (int) rd->lengthInSamples);
+            rd->read (&b, 0, (int) rd->lengthInSamples, 0, true, false);
+            exact = (size_t) b.getNumSamples() == cut[0].size();
+            float maxErr = 0.0f;
+            for (int i = 0; exact && i < b.getNumSamples(); ++i) maxErr = std::max (maxErr, std::abs (b.getSample (0, i) - cut[0][(size_t) i]));
+            exact = exact && maxErr < 1.0e-4f;   // 24-bit
+            // and it ends with the fade
+            exact = exact && std::abs (b.getSample (0, b.getNumSamples() - 1)) < 1.0e-5f;
+        }
+        check (exact, "CREATE: the TDE loads onto a drum with the 4 layers, and its samples are exactly the cuts (24-bit, faded) " + err2);
+        // the velocity layers play in order: softest hit for velocity 10, loudest for 127
+        bool ranges = slot.layers.size() == 4 && slot.layers[0].velLo < 0.01f && slot.layers[3].velHi > 0.99f;
+        for (size_t l = 1; ranges && l < slot.layers.size(); ++l) ranges = std::abs (slot.layers[l].velLo - slot.layers[l - 1].velHi) < 1.0e-4f;
+        check (ranges, "CREATE: layers cover velocity 1-127, softest to loudest");
+
+        // "Use Track Audio": what REPLACE has imported is available as a recording
+        juce::String r2;
+        pc->importAudio (wavR, [&] (const juce::String& m) { r2 = m; });
+        for (int i = 0; i < 100 && r2.isEmpty(); ++i) pump (50);
+        MakerSource trk;
+        const bool got = pc->getTrackAudio (trk);
+        SampleMaker::slice (trk, st);
+        check (got && trk.slices.size() == 24, "CREATE: Use Track Audio takes REPLACE's audio (" + juce::String ((int) trk.slices.size()) + " hits)");
+        folder.deleteRecursively();
+        tde.deleteFile();
+    }
+
     // ---- 4) instrument with the main input switched off (Studio One): both channels, sidechain as the drum ----
     {
         std::unique_ptr<ThrumaProcessor> p3 (dynamic_cast<ThrumaProcessor*> (createPluginFilter()));

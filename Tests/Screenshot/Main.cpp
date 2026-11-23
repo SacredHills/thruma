@@ -165,6 +165,34 @@ int main (int argc, char** argv)
                 tp->getKitManager().setMix ((int) thruma::Instrument::Kick, 2.0f, 0.0f, false, true);
                 tp->syncMixer();
                 snap ("MIXER", "mixer.png");
+                // CREATE with a recording of 24 hits at 4 levels (one left out, one selected)
+                juce::MessageManager::callAsync ([&]
+                {
+                    auto src = std::make_shared<thruma::MakerSource>();
+                    src->name = "Snare hits";
+                    src->sampleRate = 48000.0;
+                    src->audio.assign (2, std::vector<float> ((size_t) (48000 * 26), 0.0f));
+                    const float lv[] = { 0.12f, 0.25f, 0.5f, 0.95f };
+                    juce::Random rnd (2);
+                    for (int n = 0; n < 24; ++n)
+                        for (int k = 0; k < 30000; ++k)
+                        {
+                            const float v = lv[n % 4] * (std::sin ((float) k * 0.11f) + 0.6f * (rnd.nextFloat() * 2.0f - 1.0f)) * std::exp (-(float) k / 2400.0f);
+                            src->audio[0][(size_t) (24000 + n * 48000 + k)] += v;
+                            src->audio[1][(size_t) (24000 + n * 48000 + k)] += 0.8f * v;
+                        }
+                    thruma::SampleMaker::slice (*src, tp->makerSettings);
+                    if (src->slices.size() > 6) { src->slices[6].include = false; src->numLayers = thruma::assignLayers (src->slices, tp->makerSettings); }
+                    tp->makerSources = { src };
+                    tp->makerSelected = 0;
+                });
+                for (int w = 0; w < 100 && tp->isLoadingKit(); ++w) juce::Thread::sleep (100);   // the loading test above
+                juce::Thread::sleep (300);
+                snap ("CREATE", "create.png");
+                juce::MessageManager::callAsync ([&] { ed->setSize (940, 620); });
+                juce::Thread::sleep (300);
+                snap ({}, "create_small.png");
+                juce::MessageManager::callAsync ([&] { ed->setSize (1080, 700); });
             }
         }
         juce::Thread::sleep (300);

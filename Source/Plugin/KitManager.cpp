@@ -407,12 +407,19 @@ bool KitManager::saveSlotTde (int slot, const juce::File& dest, juce::String& er
 {
     const auto m = getSlot (slot);
     if (m.isEmpty()) { error = "This drum has no samples to save."; return false; }
+    return saveModelTde (m, slot < kNumInstruments ? juce::String (getInstrumentName ((Instrument) slot)) : juce::String ("Pad"),
+                         isPadSlot (slot) ? getSlotName (slot) : dest.getFileNameWithoutExtension(), dest, error);
+}
+
+bool KitManager::saveModelTde (const SlotModel& m, const juce::String& drum, const juce::String& name, const juce::File& dest, juce::String& error)
+{
+    if (m.isEmpty()) { error = "There are no samples to save."; return false; }
     juce::ZipFile::Builder zip;
     auto* root = new juce::DynamicObject();
     root->setProperty ("format", "thruma-tde");
     root->setProperty ("version", 2);   // 2: samples may be FLAC (lossless); 1 = WAV only
-    root->setProperty ("name", isPadSlot (slot) ? getSlotName (slot) : dest.getFileNameWithoutExtension());
-    root->setProperty ("drum", slot < kNumInstruments ? juce::String (getInstrumentName ((Instrument) slot)) : juce::String ("Pad"));
+    root->setProperty ("name", name);
+    root->setProperty ("drum", drum);
     root->setProperty ("roundRobin", m.rrMode == RoundRobinMode::Random ? "random" : "cycle");
     juce::Array<juce::var> layers;
     int n = 0;

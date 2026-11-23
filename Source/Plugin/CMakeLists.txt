@@ -25,6 +25,7 @@ juce_add_plugin(Thruma
 target_sources(Thruma PRIVATE
     Parameters.cpp
     KitManager.cpp
+    SampleMaker.cpp
     PluginProcessor.cpp
     HostBridge.cpp
     PluginEditor.cpp
@@ -35,7 +36,8 @@ target_sources(Thruma PRIVATE
     UI/DebleedPage.cpp
     UI/SamplesPage.cpp
     UI/PlayerPage.cpp
-    UI/MixerPage.cpp)
+    UI/MixerPage.cpp
+    UI/CreatePage.cpp)
 
 target_include_directories(Thruma PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 

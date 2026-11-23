@@ -7,6 +7,7 @@ add_library(thruma_core STATIC
     SampleEngine.cpp
     Debleed.cpp
     Triggers.cpp
+    SampleSlicer.cpp
     ReplaceEngine.cpp
     LinkHub.cpp)
 

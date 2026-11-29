@@ -214,3 +214,88 @@ TEST_CASE ("Samples: kit resampling to the host rate keeps transient position an
     CHECK_NEAR (s96.onsetOffset + msToSamples (0.25, 96000.0), 960, 3);
     CHECK_NEAR (s96.peakDb, kit.slots[(size_t) Instrument::Snare].layers[0].samples[0]->peakDb, 3.0);
 }
+
+TEST_CASE ("Samples: a drum's extra mics play the same hit (layer, round robin, alignment), with their own mix and output")
+{
+    const double sr = 48000.0;
+    Kit kit;
+    auto& slot = kit.slots[(size_t) Instrument::Kick];
+    // main mic ("In") and a room mic with the same layout: 2 layers x 3 round robins; the room starts later (onset 40)
+    for (int l = 0; l < 2; ++l)
+    {
+        VelocityLayer in, room;
+        in.velLo = room.velLo = l * 0.5f;
+        in.velHi = room.velHi = (l + 1) * 0.5f;
+        for (int r = 0; r < 3; ++r)
+        {
+            const auto tag = std::to_string (l) + "_" + std::to_string (r);
+            in.samples.push_back (makeSample ("in" + tag, 0.3f + 0.4f * (float) l, 4000, sr, 100));
+            room.samples.push_back (makeSample ("room" + tag, 0.1f + 0.1f * (float) l, 4000, sr, 140));
+        }
+        slot.layers.push_back (in);
+        MicSet* m = slot.mics.empty() ? &slot.mics.emplace_back() : &slot.mics[0];
+        m->name = "Room";
+        m->layers.push_back (room);
+    }
+    // a second extra mic with fewer round robins (2) and one layer
+    {
+        MicSet oh; oh.name = "OH";
+        VelocityLayer L;
+        for (int r = 0; r < 2; ++r) L.samples.push_back (makeSample ("oh" + std::to_string (r), 0.05f, 4000, sr, 100));
+        oh.layers.push_back (L);
+        slot.mics.push_back (oh);
+    }
+    slot.finalise();
+
+    SampleEngine e;
+    e.prepare (sr);
+    PlaybackSettings ps;
+    bool same = true, ohOk = true;
+    for (int i = 0; i < 12; ++i)
+    {
+        const float vel = (i % 4) < 2 ? 0.3f : 0.9f;
+        e.trigger (kit, 1, Instrument::Kick, vel, 0, ps);
+        const auto in = e.getLastTriggeredSample()->name, room = e.getLastTriggeredMicSample (0)->name;
+        same = same && room == "room" + in.substr (2);
+        ohOk = ohOk && e.getLastTriggeredMicSample (1) != nullptr;
+    }
+    CHECK_MSG (same, "the room mic plays the same layer and round robin as the main mic");
+    CHECK (ohOk);
+    e.reset();
+
+    // timing: the room keeps its own delay relative to the close mic (both skip the main mic's lead-in)
+    SlotMixer mixer;
+    e.setMixer (&mixer);
+    mixer.slots[(size_t) Instrument::Kick].mics[1].mute.store (true);   // OH off
+    mixer.slots[(size_t) Instrument::Kick].mics[0].gain.store (0.0f);   // room silent first: main alone
+    e.trigger (kit, 1, Instrument::Kick, 0.9f, 10, ps);
+    auto mainOnly = render (e, 2000);
+    e.reset();
+    mixer.slots[(size_t) Instrument::Kick].mics[0].gain.store (1.0f);
+    mixer.slots[(size_t) Instrument::Kick].mute.store (true);            // drum muted: every mic silent
+    e.trigger (kit, 1, Instrument::Kick, 0.9f, 10, ps);
+    auto muted = render (e, 2000);
+    float mutedPk = 0; for (auto x : muted) mutedPk = std::max (mutedPk, std::abs (x));
+    CHECK (mutedPk == 0.0f);
+    e.reset();
+    mixer.slots[(size_t) Instrument::Kick].mute.store (false);
+    // room on its own output
+    mixer.slots[(size_t) Instrument::Kick].mics[0].output.store (2);
+    std::vector<float> mainOut (2000, 0.0f), auxL (2000, 0.0f), auxR (2000, 0.0f);
+    AuxTargets aux;
+    e.trigger (kit, 1, Instrument::Kick, 0.9f, 10, ps);
+    for (int s = 0; s < 2000; s += 64)
+    {
+        const int n = std::min (64, 2000 - s);
+        float* p[1] = { mainOut.data() + s };
+        aux.ch[1][0] = auxL.data() + s; aux.ch[1][1] = auxR.data() + s; aux.numCh[1] = 2;
+        e.render (p, 1, n, &aux);
+    }
+    auto firstAbove = [] (const std::vector<float>& v, float t) { for (size_t i = 0; i < v.size(); ++i) if (std::abs (v[i]) > t) return (int) i; return -1; };
+    const int tMain = firstAbove (mainOnly, 0.05f), tMain2 = firstAbove (mainOut, 0.05f), tRoom = firstAbove (auxL, 0.02f);
+    CHECK_MSG (tMain > 0 && tMain == tMain2, "main mic plays the same with the room routed away: " + std::to_string (tMain) + " / " + std::to_string (tMain2));
+    CHECK_MSG (tRoom - tMain == 40, "room mic transient 40 samples after the main mic, as recorded: " + std::to_string (tRoom - tMain));
+    float sameMain = 0; for (int i = 0; i < 2000; ++i) sameMain = std::max (sameMain, std::abs (mainOut[(size_t) i] - mainOnly[(size_t) i]));
+    CHECK_MSG (sameMain < 1.0e-6f, "the room went to its own output, the main output has only the main mic");
+    CHECK (mixer.slots[(size_t) Instrument::Kick].mics[0].meter.load() > 0.0f);
+}

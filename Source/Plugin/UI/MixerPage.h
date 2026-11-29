@@ -1,4 +1,5 @@
-// MIXER: a channel strip per drum and pad - volume, pan, mute, solo and a level meter.
+// MIXER: a channel strip per drum and pad - volume, pan, mute, solo and a level meter -
+// and one per extra mic of a drum (room, overheads...) right after it.
 #pragma once
 
 #include "../PluginProcessor.h"
@@ -10,17 +11,19 @@ namespace thruma::ui
 class MixerStrip : public juce::Component
 {
 public:
-    MixerStrip (ThrumaProcessor& p, int slot);
+    /** mic 0: the drum / pad itself (its controls act on all its mics); mic k: its extra mic k. */
+    MixerStrip (ThrumaProcessor& p, int slot, int mic = 0);
     void paint (juce::Graphics&) override;
     void resized() override;
     void refresh();                 // from the kit model
     void tick (float peak, float hit);
     int getSlot() const { return slot; }
+    int getMic() const { return mic; }
 
 private:
     void push();
     ThrumaProcessor& proc;
-    const int slot;
+    const int slot, mic;
     juce::Label name;
     juce::Slider pan { juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::NoTextBox };
     juce::Slider fader { juce::Slider::LinearVertical, juce::Slider::NoTextBox };
@@ -51,7 +54,9 @@ private:
     juce::OwnedArray<MixerStrip> strips;
     juce::TextButton resetBtn { "Reset Mixer" };
     std::array<uint32_t, kNumKitSlots> seen {};
-    int shownPads = -1;
+    int layoutCheck = 0;
+    juce::String shownLayout;   // pads and mics shown (rebuild when it changes)
+    juce::String currentLayout() const;
 };
 
 } // namespace thruma::ui

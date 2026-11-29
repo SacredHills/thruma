@@ -58,6 +58,8 @@ public:
     // used by LayerRow
     ThrumaProcessor& getProcessor() { return proc; }
     int getSelectedInstrument() const { return selectedInstrument; }
+    /** The mic whose layers are shown: 0 = the drum's main mic, 1.. = its extra mics. */
+    int getSelectedMic() const { return selectedMic; }
     void kitChanged();          // rebuild audio kit (in the background) + refresh UI
     void refreshNow();          // refresh the lists from the kit model
     void refreshDetail();
@@ -81,6 +83,11 @@ private:
 
     ThrumaProcessor& proc;
     int selectedInstrument = (int) Instrument::Snare;
+    int selectedMic = 0;
+    juce::Label micLabel;
+    juce::ComboBox micBox;
+    juce::TextButton addMicBtn { "Add Mic..." }, renameMicBtn { "Rename" }, removeMicBtn { "Remove Mic" };
+    std::unique_ptr<juce::AlertWindow> renameWindow;
 
     Panel browserPanel { "WAV Browser" }, kitPanel { "Kit" }, detailPanel;
     juce::WildcardFileFilter filter { "*.wav;*.wave;*.aif;*.aiff;*.flac", "*", "Audio files" };

@@ -7,7 +7,7 @@ namespace thruma::ui
 LayerRow::LayerRow (SamplesPage& owner, int layerIndex) : page (owner), layer (layerIndex)
 {
     const auto slot = page.getProcessor().getKitManager().getSlot (page.getSelectedInstrument());
-    const auto& L = slot.layers[(size_t) layer];
+    const auto& L = slot.layersOf (page.getSelectedMic())[(size_t) layer];
 
     title.setText ("Layer " + juce::String (layer + 1), juce::dontSendNotification);
     title.setFont (juce::FontOptions (13.0f, juce::Font::bold));
@@ -29,9 +29,10 @@ LayerRow::LayerRow (SamplesPage& owner, int layerIndex) : page (owner), layer (l
     {
         auto& km = page.getProcessor().getKitManager();
         auto s = km.getSlot (page.getSelectedInstrument());
-        if (layer >= (int) s.layers.size()) return;
-        s.layers[(size_t) layer].velLo = (float) velLo.getValue() / 127.0f;
-        s.layers[(size_t) layer].velHi = (float) juce::jmax (velLo.getValue(), velHi.getValue()) / 127.0f;
+        auto& ls = s.layersOf (page.getSelectedMic());
+        if (layer >= (int) ls.size()) return;
+        ls[(size_t) layer].velLo = (float) velLo.getValue() / 127.0f;
+        ls[(size_t) layer].velHi = (float) juce::jmax (velLo.getValue(), velHi.getValue()) / 127.0f;
         km.setSlot (page.getSelectedInstrument(), s);
         page.getProcessor().rebuildKit();
     };
@@ -40,7 +41,7 @@ LayerRow::LayerRow (SamplesPage& owner, int layerIndex) : page (owner), layer (l
 
     removeBtn.onClick = [this]
     {
-        page.getProcessor().getKitManager().removeLayer (page.getSelectedInstrument(), layer);
+        page.getProcessor().getKitManager().removeLayer (page.getSelectedInstrument(), layer, page.getSelectedMic());
         juce::MessageManager::callAsync ([sp = juce::Component::SafePointer<SamplesPage> (&page)] { if (sp != nullptr) sp->kitChanged(); });
     };
     addAndMakeVisible (removeBtn);
@@ -50,14 +51,15 @@ LayerRow::LayerRow (SamplesPage& owner, int layerIndex) : page (owner), layer (l
         const auto f = L.files[i];
         hashes.push_back ((uint64_t) std::hash<std::string>{} (f.getFullPathName().toStdString()));
         auto* b = chips.add (new juce::TextButton (f.getFileNameWithoutExtension()));
-        b->setTooltip (f.getFullPathName() + (f.existsAsFile() ? "\nClick to preview, Shift-click to remove." : "\nMISSING FILE"));
-        if (! f.existsAsFile()) b->setColour (juce::TextButton::buttonColourId, colours::danger.withAlpha (0.4f));
+        const bool exists = KitManager::sampleExists (f);
+        b->setTooltip (f.getFullPathName() + (exists ? "\nClick to preview, Shift-click to remove." : "\nMISSING FILE"));
+        if (! exists) b->setColour (juce::TextButton::buttonColourId, colours::danger.withAlpha (0.4f));
         b->onClick = [this, b, f, i]
         {
             const auto mods = juce::ModifierKeys::currentModifiers;
             if (mods.isShiftDown() || mods.isPopupMenu())
             {
-                page.getProcessor().getKitManager().removeFile (page.getSelectedInstrument(), layer, i);
+                page.getProcessor().getKitManager().removeFile (page.getSelectedInstrument(), layer, i, page.getSelectedMic());
                 juce::MessageManager::callAsync ([sp = juce::Component::SafePointer<SamplesPage> (&page)] { if (sp != nullptr) sp->kitChanged(); });
             }
             else page.getProcessor().previewSample (f);
@@ -159,7 +161,7 @@ void LayerRow::filesDropped (const juce::StringArray& files, int, int)
     dragOver = false;
     juce::Array<juce::File> fs;
     for (auto& f : files) if (KitManager::isAudioFile (juce::File (f))) fs.add (juce::File (f));
-    page.getProcessor().getKitManager().addFilesToLayer (page.getSelectedInstrument(), layer, fs);
+    page.getProcessor().getKitManager().addFilesToLayer (page.getSelectedInstrument(), layer, fs, page.getSelectedMic());
     juce::MessageManager::callAsync ([sp = juce::Component::SafePointer<SamplesPage> (&page)] { if (sp != nullptr) sp->kitChanged(); });
 }
 
@@ -274,8 +276,72 @@ SamplesPage::SamplesPage (ThrumaProcessor& p) : proc (p)
     };
     addAndMakeVisible (rrMode);
     autoVelBtn.setTooltip ("Spread velocity ranges evenly across the layers.");
-    autoVelBtn.onClick = [this] { proc.getKitManager().autoDistributeVelocities (selectedInstrument); kitChanged(); };
-    clearInstBtn.onClick = [this] { proc.getKitManager().clearSlot (selectedInstrument); kitChanged(); };
+    autoVelBtn.onClick = [this] { proc.getKitManager().autoDistributeVelocities (selectedInstrument, selectedMic); kitChanged(); };
+    clearInstBtn.onClick = [this] { proc.getKitManager().clearSlot (selectedInstrument); selectedMic = 0; kitChanged(); };
+
+    // --- mics: the drum's main mic and its extra mics (room, overheads...) ---
+    micLabel.setText ("Mic", juce::dontSendNotification);
+    micLabel.setColour (juce::Label::textColourId, colours::textDim);
+    addAndMakeVisible (micLabel);
+    micBox.setTooltip ("Which mic's samples are shown below. Every hit plays all of a drum's mics, with the same velocity layer and round robin.");
+    micBox.onChange = [this]
+    {
+        if (micBox.getSelectedId() > 0 && micBox.getSelectedId() - 1 != selectedMic) { selectedMic = micBox.getSelectedId() - 1; refreshDetail(); }
+    };
+    addAndMakeVisible (micBox);
+    addMicBtn.setTooltip ("Add a mic to this drum (room, overheads, sub...): pick its .tci / .tde, or its WAV files.\n"
+                          "Loading a .tci or .tde already brings the drum's other mic files from the same folder.");
+    addMicBtn.onClick = [this]
+    {
+        const int slot = selectedInstrument;
+        juce::Component::SafePointer<SamplesPage> safe (this);
+        chooser = std::make_unique<juce::FileChooser> ("Add a mic to " + proc.getKitManager().getSlotName (slot),
+                                                       KitManager::getTdeLibraryFolder().getParentDirectory(),
+                                                       KitManager::drumFilePattern() + ";*.wav;*.wave;*.aif;*.aiff;*.flac");
+        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::canSelectMultipleItems,
+                              [safe, slot] (const juce::FileChooser& fc)
+        {
+            if (safe == nullptr || fc.getResults().isEmpty()) return;
+            const auto files = fc.getResults();
+            auto err = std::make_shared<juce::String>();
+            auto mic = std::make_shared<int> (-1);
+            safe->proc.runKitJob ([slot, files, err, mic] (KitManager& km) { *mic = km.loadMicFiles (slot, -1, files, *err); }, [safe, err, mic, slot]
+            {
+                if (safe == nullptr) return;
+                if (*mic > 0 && safe->selectedInstrument == slot) safe->selectedMic = *mic;
+                safe->hint.setText (*mic > 0 ? "Added the " + safe->proc.getKitManager().getSlot (slot).getMicName (*mic) + " mic" : *err, juce::dontSendNotification);
+                safe->proc.syncMixer();
+                safe->refreshNow();
+            });
+        });
+    };
+    renameMicBtn.setTooltip ("Rename the selected mic");
+    renameMicBtn.onClick = [this]
+    {
+        const int slot = selectedInstrument, mic = selectedMic;
+        renameWindow = std::make_unique<juce::AlertWindow> ("Rename mic", "Name of this mic of " + proc.getKitManager().getSlotName (slot), juce::MessageBoxIconType::NoIcon);
+        renameWindow->addTextEditor ("name", proc.getKitManager().getSlot (slot).getMicName (mic));
+        renameWindow->addButton ("OK", 1, juce::KeyPress (juce::KeyPress::returnKey));
+        renameWindow->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+        juce::Component::SafePointer<SamplesPage> safe (this);
+        renameWindow->enterModalState (true, juce::ModalCallbackFunction::create ([safe, slot, mic] (int result)
+        {
+            if (safe == nullptr || safe->renameWindow == nullptr) return;
+            if (result == 1) safe->proc.getKitManager().renameMic (slot, mic, safe->renameWindow->getTextEditorContents ("name"));
+            safe->renameWindow.reset();
+            safe->refreshNow();
+        }), false);
+    };
+    removeMicBtn.setTooltip ("Remove the selected mic from this drum");
+    removeMicBtn.onClick = [this]
+    {
+        if (selectedMic < 1) return;
+        proc.getKitManager().removeMic (selectedInstrument, selectedMic);
+        selectedMic = 0;
+        proc.syncMixer();
+        kitChanged();
+    };
+    for (auto* b : { &addMicBtn, &renameMicBtn, &removeMicBtn }) addAndMakeVisible (b);
     addAndMakeVisible (autoVelBtn);
     addAndMakeVisible (clearInstBtn);
     saveTdeBtn.setTooltip ("Save this drum - all its samples, velocity layers and round robin - as one .tde file.");
@@ -376,6 +442,7 @@ int SamplesPage::getNumRows()
 void SamplesPage::selectSlot (int slot)
 {
     selectedInstrument = juce::jlimit (0, kNumKitSlots - 1, slot);
+    selectedMic = 0;
     instrumentList.updateContent();
     instrumentList.selectRow (rowForSlot (selectedInstrument));
     refreshDetail();
@@ -394,7 +461,7 @@ void SamplesPage::timerCallback()
             seenHits[(size_t) i] = c;
             rowFlash[(size_t) i] = 1.0f;
             listDirty = true;
-            if (i == selectedInstrument)
+            if (i == selectedInstrument && selectedMic == 0)
                 for (auto* r : rows) r->flash (hm.slots[(size_t) i].sampleHash.load(), hm.slots[(size_t) i].velocity.load());
         }
         else if (rowFlash[(size_t) i] > 0.0f)
@@ -466,6 +533,16 @@ void SamplesPage::resized()
     midiNote.setBounds (second.removeFromLeft (100));
     second.removeFromLeft (16);
     rrMode.setBounds (second.removeFromLeft (140));
+    d.removeFromTop (8);
+    auto third = d.removeFromTop (28);
+    micLabel.setBounds (third.removeFromLeft (40));
+    micBox.setBounds (third.removeFromLeft (juce::jmin (190, juce::jmax (110, third.getWidth() - 290))));
+    third.removeFromLeft (10);
+    addMicBtn.setBounds (third.removeFromLeft (92));
+    third.removeFromLeft (6);
+    renameMicBtn.setBounds (third.removeFromLeft (72));
+    third.removeFromLeft (6);
+    removeMicBtn.setBounds (third.removeFromLeft (96));
     d.removeFromTop (10);
     hint.setBounds (d.removeFromBottom (20));
     d.removeFromBottom (6);
@@ -516,6 +593,7 @@ void SamplesPage::paintListBoxItem (int listRow, juce::Graphics& g, int w, int h
 void SamplesPage::selectedRowsChanged (int last)
 {
     if (last < 0) return;
+    if (slotForRow (last) != selectedInstrument) selectedMic = 0;
     selectedInstrument = slotForRow (last);
     refreshDetail();
 }
@@ -543,11 +621,11 @@ void SamplesPage::addFiles (const juce::Array<juce::File>& files)
     if (files.isEmpty()) return;
     auto& km = proc.getKitManager();
     juce::Array<juce::File> all;
-    for (auto& l : km.getSlot (selectedInstrument).layers) all.addArray (l.files);
+    for (auto& l : km.getSlot (selectedInstrument).layersOf (selectedMic)) all.addArray (l.files);
     for (auto& f : files) all.addIfNotAlreadyThere (f);
-    const int slot = selectedInstrument;
+    const int slot = selectedInstrument, mic = selectedMic;
     juce::Component::SafePointer<SamplesPage> safe (this);
-    proc.runKitJob ([slot, all] (KitManager& k) { k.setProgressTotal (all.size()); k.assignFiles (slot, all); },
+    proc.runKitJob ([slot, all, mic] (KitManager& k) { k.setProgressTotal (all.size()); k.assignFiles (slot, all, mic); },
                     [safe] { if (safe != nullptr) safe->refreshNow(); });
 }
 
@@ -612,9 +690,28 @@ void SamplesPage::refreshDetail()
     clearInstBtn.setTooltip (isPadSlot (selectedInstrument) ? "Remove this pad" : "Remove this drum's samples");
     rrMode.setSelectedId (slot.rrMode == RoundRobinMode::Random ? 2 : 1, juce::dontSendNotification);
 
+    // mics
+    selectedMic = juce::jlimit (0, (int) slot.mics.size(), selectedMic);
+    micBox.clear (juce::dontSendNotification);
+    for (int m = 0; m <= (int) slot.mics.size(); ++m)
+    {
+        int files = 0;
+        for (auto& l : slot.layersOf (m)) files += l.files.size();
+        micBox.addItem (slot.getMicName (m) + (m == 0 && ! slot.mics.empty() ? " (main)" : "") + (files == 0 ? "  - empty" : ""), m + 1);
+    }
+    micBox.setSelectedId (selectedMic + 1, juce::dontSendNotification);
+    renameMicBtn.setEnabled (! slot.isEmpty() || ! slot.mics.empty());
+    removeMicBtn.setEnabled (selectedMic > 0);
+    addMicBtn.setEnabled ((int) slot.mics.size() < kMaxMics);
+
     rows.clear();
-    for (int i = 0; i < (int) slot.layers.size(); ++i)
+    const auto& layers = slot.layersOf (selectedMic);
+    for (int i = 0; i < (int) layers.size(); ++i)
         layerHolder.addAndMakeVisible (rows.add (new LayerRow (*this, i)));
+    if (selectedMic > 0)
+        hint.setText ("The " + slot.getMicName (selectedMic) + " mic plays with every " + proc.getKitManager().getSlotName (selectedInstrument)
+                          + " hit: same velocity layer and round robin as the " + slot.getMicName (0) + " mic. Drop its WAVs here.",
+                      juce::dontSendNotification);
     resized();
 }
 

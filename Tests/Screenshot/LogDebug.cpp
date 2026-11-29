@@ -5,6 +5,7 @@
 #include "../../Source/Plugin/UI/SamplesPage.h"
 #include "../../Source/Plugin/UI/PlayerPage.h"
 #include "TciReader.h"
+#include "SampleEngine.h"
 #include <random>
 #include <set>
 using namespace thruma;
@@ -478,7 +479,7 @@ int main()
             const Slice* first = nullptr;
             for (auto& sl : src.slices) if (sl.include && sl.layer == 3) { first = &sl; break; }
             const auto cut = cutSlice (src.audio, *first, src.sampleRate, st);
-            std::unique_ptr<juce::AudioFormatReader> rd (pd->getKitManager().getFormatManager().createReaderFor (slot.layers[3].files[0]));
+            auto rd = pd->getKitManager().createReader (slot.layers[3].files[0]);
             juce::AudioBuffer<float> b (1, (int) rd->lengthInSamples);
             rd->read (&b, 0, (int) rd->lengthInSamples, 0, true, false);
             exact = (size_t) b.getNumSamples() == cut[0].size();
@@ -557,7 +558,7 @@ int main()
             for (int l = 0; l < 3; ++l)
                 for (int r = 0; r < 2; ++r)
                 {
-                    std::unique_ptr<juce::AudioFormatReader> rd (km.getFormatManager().createReaderFor (slot.layers[(size_t) l].files[r]));
+                    auto rd = km.createReader (slot.layers[(size_t) l].files[r]);
                     juce::AudioBuffer<float> b (2, (int) rd->lengthInSamples);
                     rd->read (&b, 0, (int) rd->lengthInSamples, 0, true, true);
                     const auto& s = src[(size_t) (2 * l + r)];
@@ -567,26 +568,26 @@ int main()
                             maxErr = std::max (maxErr, std::abs (b.getSample (c, i) - (float) s.data[(size_t) c][(size_t) i] / 8388608.0f));
                 }
         }
-        check (maxErr < 1.0e-6f, "TCI: samples unpacked bit-exact (max error " + juce::String (maxErr, 9) + ")");
+        check (maxErr < 1.0e-6f, "TCI: samples read bit-exact (max error " + juce::String (maxErr, 9) + ")");
+        check (ok && KitManager::containerOf (slot.layers[0].files[0]) == tci, "TCI: samples are read from inside the .tci (nothing unpacked)");
         // and it can be saved as a TDE and loaded back
         const auto tde = tci.withFileExtension ("tde");
         juce::String e1, e2;
         const bool sv = km.saveSlotTde ((int) Instrument::Kick, tde, e1);
         const bool ld = km.loadSlotTde ((int) Instrument::Snare, tde, e2);
         check (sv && ld && km.getSlot ((int) Instrument::Snare).layers.size() == 3, "TCI -> saved as TDE -> loaded again " + e1 + e2);
-        // a second load of the same TCI reuses the unpacked folder
+        // a second load of the same TCI uses the same samples
         const auto firstFile = slot.layers[0].files[0];
         juce::String e3;
         km.loadSlotTde ((int) Instrument::Tom1, tci, e3);
         check (km.getSlot ((int) Instrument::Tom1).layers.size() == 3 && km.getSlot ((int) Instrument::Tom1).layers[0].files[0] == firstFile,
-               "TCI: loading it again reuses the unpacked samples " + e3);
+               "TCI: loading it again gives the same samples " + e3);
         // a damaged file is refused with a message
         const auto bad = tci.getSiblingFile ("broken.tci");
         bad.replaceWithData (f.data(), 0x40 + 100);
         juce::String e4;
         const bool refused = ! km.loadSlotTde ((int) Instrument::Tom2, bad, e4);
         check (refused && e4.isNotEmpty(), "TCI: a damaged file is refused: " + e4);
-        firstFile.getParentDirectory().deleteRecursively();
         bad.deleteFile(); tde.deleteFile(); tci.deleteFile();
 
         // real Trigger files, when given (THRUMA_TCI = a folder of .tci files; not part of the repository)
@@ -601,6 +602,110 @@ int main()
                 check (good, "real TCI " + entry.getFile().getFileName() + ": " + juce::String ((int) sm.layers.size()) + " layers, " + juce::String (nf)
                                  + " samples, " + juce::String ((juce::Time::getMillisecondCounterHiRes() - t0) / 1000.0, 1) + " s " + e5);
             }
+    }
+
+    // ---- 3h) mics: a drum's In / OH / Room files load together and play the same hit ----
+    {
+        const auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("thruma_mics");
+        dir.deleteRecursively(); dir.createDirectory();
+        const auto lib = KitManager::getTdeLibraryFolder().getParentDirectory();
+        auto countLib = [&lib] { int n = 0; for (const auto& e : juce::RangedDirectoryIterator (lib, true)) { juce::ignoreUnused (e); ++n; } return n; };
+        const int libBefore = countLib();
+        // 2 layers x 3 round robins per mic; every sample holds a code: 1000 * mic + 100 * layer + 10 * rr
+        auto makeTci = [] (const juce::File& f, int micCode)
+        {
+            std::vector<uint8_t> d (0x40, 0);
+            const char magic[] = "TRIGGER COMPRESSED INSTRUMENT";
+            std::memcpy (d.data(), magic, sizeof (magic) - 1);
+            auto put32 = [&d] (uint32_t v) { for (int b = 0; b < 4; ++b) d.push_back ((uint8_t) (v >> (8 * b))); };
+            auto item = [&] (uint32_t tag, uint32_t n) { put32 (tag); put32 (n); };
+            auto intItem = [&] (uint32_t tag, int v) { item (tag, 8); put32 ((uint32_t) v); };
+            item (1, 8); put32 (4); item (2, 0); intItem (0x14, 48000); intItem (4, 6);
+            for (int l = 0; l < 2; ++l)
+                for (int r = 0; r < 3; ++r)
+                {
+                    TciSample t; t.channels = 1;
+                    t.data.assign (1, std::vector<int32_t> (4000, 0));
+                    for (int i = 0; i < 3999; ++i)   // a short decaying hit, its level = the code
+                        t.data[0][(size_t) i] = (int32_t) ((1000 * micCode + 100 * l + 10 * r + 5) * 1000.0 * std::exp (-i / 400.0));
+                    const auto blob = encodeTciSample (t);
+                    item (5, (uint32_t) blob.size()); d.insert (d.end(), blob.begin(), blob.end());
+                }
+            item (6, 0); item (7, 0);
+            for (int l = 0; l < 2; ++l) { item (0x0b, 0); intItem (0x0c, l * 64); for (int r = 0; r < 3; ++r) intItem (0x0f, l * 3 + r); item (0x12, 0); }
+            item (0x13, 0); item (3, 0);
+            f.replaceWithData (d.data(), d.size());
+        };
+        const auto fIn = dir.getChildFile ("Kick 9 - Mixed - In - Hit.tci"), fRoom = dir.getChildFile ("Kick 9 - Mixed - Room - Hit.tci"),
+                   fOh = dir.getChildFile ("Kick 9 - Mixed - OH - Hit.tci"), fOther = dir.getChildFile ("Kick 9 - Unmixed - Room - Hit.tci");
+        makeTci (fIn, 1); makeTci (fRoom, 2); makeTci (fOh, 3); makeTci (fOther, 4);
+        check (KitManager::findMicName ("Kick 1 - Unmixed - In - Hit") == "In" && KitManager::findMicName ("Snare_OH_v3") == "OH"
+                   && KitManager::findMicName ("Tom 2 Room") == "Room" && KitManager::findMicName ("Ride Bell").isEmpty(),
+               "mics: the mic word is found in sample names (In, OH, Room; none in \"Ride Bell\")");
+
+        std::unique_ptr<ThrumaProcessor> pm (dynamic_cast<ThrumaProcessor*> (createPluginFilter()));
+        auto& km = pm->getKitManager();
+        // loading the Room file brings the drum's In and OH too (not the Unmixed one); In is the main mic
+        juce::String err;
+        const bool okLoad = km.loadSlotTde ((int) Instrument::Kick, fRoom, err);
+        auto kick = km.getSlot ((int) Instrument::Kick);
+        check (okLoad && kick.getMicName (0) == "In" && kick.mics.size() == 2 && kick.mics[0].name == "OH" && kick.mics[1].name == "Room",
+               "mics: a Room .tci loads with its In and OH files: main In, mics OH + Room (" + juce::String ((int) kick.mics.size()) + " mics) " + err);
+        check (countLib() == libBefore, "mics: nothing was unpacked to disk");
+        // several files at once: one drum, no pads
+        std::unique_ptr<ThrumaProcessor> pm2 (dynamic_cast<ThrumaProcessor*> (createPluginFilter()));
+        juce::StringArray errs;
+        pm2->getKitManager().loadTdeFiles ({ fIn, fRoom, fOh }, errs);
+        check (pm2->getKitManager().getSlot ((int) Instrument::Kick).mics.size() == 2 && pm2->getKitManager().getNumUsedPads() == 0,
+               "mics: dropping a drum's mic files together loads one drum with its mics " + errs.joinIntoString ("; "));
+
+        // the kit plays every mic with the same layer and round robin
+        auto kit = km.buildKit (48000.0);
+        const auto& ks = kit->slots[(size_t) Instrument::Kick];
+        SampleEngine eng; eng.prepare (48000.0);
+        PlaybackSettings ps;
+        auto code = [] (const SampleData* sd) { return sd == nullptr ? -1 : (int) std::lround (sd->play[0][0] * 8388608.0 / 1000.0); };
+        bool same = ks.mics.size() == 2;
+        for (int i = 0; same && i < 9; ++i)
+        {
+            eng.trigger (*kit, 1, Instrument::Kick, i % 2 ? 0.9f : 0.3f, 0, ps);
+            const int cIn = code (eng.getLastTriggeredSample()), cOh = code (eng.getLastTriggeredMicSample (0)), cRoom = code (eng.getLastTriggeredMicSample (1));
+            same = cIn > 1000 && cIn < 2000 && cOh == cIn + 2000 && cRoom == cIn + 1000;
+        }
+        check (same, "mics: every hit plays In, OH and Room of the same layer and round robin");
+
+        // mixer: a mic's volume / output reach the audio thread and are saved with the project
+        km.setMicMix ((int) Instrument::Kick, 2, -6.0f, -0.5f, false);
+        km.setMicOutput ((int) Instrument::Kick, 2, 1);
+        pm->syncMixer();
+        const auto& mx = pm->getMixer().slots[(size_t) Instrument::Kick].mics[1];
+        check (std::abs (mx.gain.load() - 0.501f) < 0.01f && mx.output.load() == 1 && std::abs (mx.pan.load() + 0.5f) < 1e-6f, "mics: Room at -6 dB, panned, on Out 2");
+        KitManager k2;
+        k2.fromVar (km.toVar());
+        const auto back = k2.getSlot ((int) Instrument::Kick);
+        check (back.mics.size() == 2 && back.mics[1].name == "Room" && std::abs (back.mics[1].volumeDb + 6.0f) < 1e-4f && back.mics[1].output == 1
+                   && back.getMicName (0) == "In" && back.mics[1].layers.size() == 2,
+               "mics: saved and restored with the kit / project");
+        // a TDE carries the mics
+        const auto tde = dir.getChildFile ("Kick 9.tde");
+        juce::String e1, e2;
+        const bool sv = km.saveSlotTde ((int) Instrument::Kick, tde, e1);
+        const bool ld = km.loadSlotTde ((int) Instrument::Snare, tde, e2);
+        const auto sn = km.getSlot ((int) Instrument::Snare);
+        check (sv && ld && sn.mics.size() == 2 && sn.mics[1].name == "Room" && sn.mics[1].layers.size() == 2 && sn.mics[1].layers[1].files.size() == 3
+                   && KitManager::containerOf (sn.mics[1].layers[0].files[0]) == tde,
+               "mics: Save as TDE keeps the mics; loading it reads them from the .tde " + e1 + e2);
+        auto kit2 = km.buildKit (48000.0);
+        const auto& ss = kit2->slots[(size_t) Instrument::Snare];
+        check (ss.mics.size() == 2 && ! ss.mics[1].layers.empty() && code (ss.mics[1].layers[0].samples[2].get()) == 2025,
+               "mics: the TDE's Room samples are the original ones (bit-exact)");
+        // add / rename / remove a mic by hand
+        const int added = km.loadMicFiles ((int) Instrument::Tom1, -1, { fOh }, err);
+        km.renameMic ((int) Instrument::Tom1, added, "Overheads");
+        check (added == 1 && km.getSlot ((int) Instrument::Tom1).mics[0].name == "Overheads", "mics: Add Mic + Rename");
+        km.removeMic ((int) Instrument::Tom1, 1);
+        check (km.getSlot ((int) Instrument::Tom1).mics.empty(), "mics: Remove Mic");
+        dir.deleteRecursively();
     }
 
     // ---- 4) instrument with the main input switched off (Studio One): both channels, sidechain as the drum ----
@@ -1188,7 +1293,7 @@ int main()
                     && t1.layers[0].files.size() == 2 && t1.layers[1].files.size() == 3;
         auto decode = [&] (const juce::File& f, juce::AudioBuffer<float>& b)
         {
-            std::unique_ptr<juce::AudioFormatReader> r (km.getFormatManager().createReaderFor (f));
+            auto r = km.createReader (f);
             if (r == nullptr) return false;
             b.setSize ((int) r->numChannels, (int) r->lengthInSamples);
             return r->read (&b, 0, (int) r->lengthInSamples, 0, true, true);
@@ -1202,7 +1307,7 @@ int main()
                 bool eq = decode (hard.files[i], a) && decode (got, b) && a.getNumSamples() == b.getNumSamples() && a.getNumChannels() == b.getNumChannels();
                 for (int c = 0; eq && c < a.getNumChannels(); ++c)
                     eq = std::memcmp (a.getReadPointer (c), b.getReadPointer (c), sizeof (float) * (size_t) a.getNumSamples()) == 0;
-                same = same && eq && got.isAChildOf (KitManager::getTdeLibraryFolder());
+                same = same && eq && KitManager::containerOf (got) == tde;   // read from inside the .tde
                 allFlac = allFlac && got.hasFileExtension ("flac");
             }
         check (same, "TDE loads onto another drum with the same velocity layers, round robin and bit-identical samples (keeps that drum's MIDI note)");
@@ -1228,12 +1333,19 @@ int main()
             const auto ch = km.getSlot ((int) Instrument::China);
             juce::MemoryBlock a, b;
             ff.loadFileAsData (a);
-            if (! ch.layers.empty() && ! ch.layers[0].files.isEmpty()) ch.layers[0].files[0].loadFileAsData (b);
+            if (! ch.layers.empty() && ! ch.layers[0].files.isEmpty())
+            {
+                // the WAV inside the .tde, byte for byte
+                const auto f = ch.layers[0].files[0];
+                juce::ZipFile zip (ftde);
+                const int idx = zip.getIndexOfFileName (f.getFullPathName().substring (ftde.getFullPathName().length() + 1).replaceCharacter ('\\', '/'));
+                if (std::unique_ptr<juce::InputStream> in { idx >= 0 ? zip.createStreamForEntry (idx) : nullptr }) in->readIntoMemoryBlock (b);
+            }
             check (a.getSize() > 0 && a == b, "32-bit float samples are kept as the original WAV inside the TDE");
         }
         const auto firstFolder = t1.layers[0].files[0].getParentDirectory();
         km.loadSlotTde ((int) Instrument::Tom2, tde, err);
-        check (km.getSlot ((int) Instrument::Tom2).layers[0].files[0].getParentDirectory() == firstFolder, "loading the same TDE again reuses its unpacked samples");
+        check (km.getSlot ((int) Instrument::Tom2).layers[0].files[0].getParentDirectory() == firstFolder, "loading the same TDE again gives the same samples");
         {
             // Save all + load many
             km.setKitName ("Test Kit");

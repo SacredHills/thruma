@@ -550,6 +550,8 @@ void CreatePage::loadOntoDrum()
     {
         auto m = km.getSlot (slot);   // keeps its MIDI note and mixer settings
         m.layers = layers;
+        m.mics.clear();   // the new samples replace the drum, its old mics too
+        m.micName = {};
         m.rrMode = RoundRobinMode::Cycle;
         km.setSlot (slot, m);
     }, [safe, slot, name]

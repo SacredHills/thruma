@@ -22,9 +22,30 @@ public:
         juce::Array<juce::File> files;
     };
 
+    /** One extra microphone of a drum (room, overheads, sub...): its own layers / round robins and mix. */
+    struct MicModel
+    {
+        juce::String name;
+        std::vector<LayerModel> layers;
+        float volumeDb = 0.0f, pan = 0.0f;
+        bool mute = false;
+        int output = -1;            // -1 = same output as the drum, else 0 = main, k = extra output k
+        bool isEmpty() const { for (auto& l : layers) if (! l.files.isEmpty()) return false; return true; }
+    };
+
     struct SlotModel
     {
-        std::vector<LayerModel> layers;
+        std::vector<LayerModel> layers;   // the main mic
+        juce::String micName;             // name of the main mic ("In", "Close"); empty = not named
+        std::vector<MicModel> mics;       // extra mics, played with the same layer / round robin as the main mic
+        /** Mic 0 = the main mic, 1.. = extra mics. */
+        std::vector<LayerModel>& layersOf (int mic) { return mic >= 1 && mic <= (int) mics.size() ? mics[(size_t) mic - 1].layers : layers; }
+        const std::vector<LayerModel>& layersOf (int mic) const { return mic >= 1 && mic <= (int) mics.size() ? mics[(size_t) mic - 1].layers : layers; }
+        juce::String getMicName (int mic) const
+        {
+            if (mic >= 1 && mic <= (int) mics.size()) return mics[(size_t) mic - 1].name;
+            return micName.isNotEmpty() ? micName : juce::String ("Main");
+        }
         RoundRobinMode rrMode = RoundRobinMode::Cycle;
         int midiNote = 36;          // pads: -1 = none yet
         juce::String name;          // pads only (empty = "Pad N")
@@ -54,13 +75,31 @@ public:
     void setKitName (const juce::String& n);
 
     // --- editing helpers ---
+    // (mic: 0 = the drum's main mic, 1.. = its extra mics)
     /** Sort files into velocity layers by measured loudness (round-robin groups of similar level). */
-    void assignFiles (int instrument, const juce::Array<juce::File>& files);
-    void addFilesToLayer (int instrument, int layer, const juce::Array<juce::File>& files);
-    void addLayer (int instrument, const juce::Array<juce::File>& files);
-    void removeLayer (int instrument, int layer);
-    void removeFile (int instrument, int layer, int fileIndex);
-    void autoDistributeVelocities (int instrument);
+    void assignFiles (int instrument, const juce::Array<juce::File>& files, int mic = 0);
+    void addFilesToLayer (int instrument, int layer, const juce::Array<juce::File>& files, int mic = 0);
+    void addLayer (int instrument, const juce::Array<juce::File>& files, int mic = 0);
+    void removeLayer (int instrument, int layer, int mic = 0);
+    void removeFile (int instrument, int layer, int fileIndex, int mic = 0);
+    void autoDistributeVelocities (int instrument, int mic = 0);
+
+    // --- mics (room, overheads, ...) ---
+    /** Add an empty extra mic; returns its number (1..) or -1 when the drum has kMaxMics already. */
+    int addMic (int instrument, const juce::String& name);
+    void removeMic (int instrument, int mic);
+    /** mic 0 names the main mic. */
+    void renameMic (int instrument, int mic, const juce::String& name);
+    void setMicMix (int instrument, int mic, float volumeDb, float pan, bool mute);
+    void setMicOutput (int instrument, int mic, int output);
+    /** Load a .tde / .tci / audio files into a mic of a drum (mic -1 = a new mic named after the file). Returns the mic, -1 on error. */
+    int loadMicFiles (int instrument, int mic, const juce::Array<juce::File>& files, juce::String& error);
+    /** The mic word in a file name ("Kick 1 - Mixed - Room - Hit" -> "Room"), empty if none; 'groupKey' = the name
+        without it (files of one drum's mics share it). */
+    static juce::String findMicName (const juce::String& fileName, juce::String* groupKey = nullptr);
+    /** Other mic files of the same drum next to 'f' (same folder and type, same name except the mic word),
+        with 'f' itself; main mic (close / in / top...) first. Just 'f' when there are none. */
+    static juce::Array<juce::File> findMicSiblings (const juce::File& f);
     /** Drums: remove the samples. Pads: remove the pad (name, note, mix); later pads move up one place. */
     void clearSlot (int instrument);
     void clearAll();
@@ -92,8 +131,13 @@ public:
     static bool isDrumFile (const juce::File& f) { return isTdeFile (f) || isTciFile (f); }
     /** File-chooser pattern for those. */
     static juce::String drumFilePattern() { return "*.tde;*.tci"; }
-    /** Folder where loaded .tci files are unpacked to WAV (Documents/Thruma/TCI). */
-    static juce::File getTciLibraryFolder();
+    /** Samples inside a .tde / .tci are read straight from it (nothing is unpacked to disk). Such a sample is
+        named like a file in a folder named after its container: "<Kick.tci>/Kick_v01_rr01.wav". */
+    static juce::File containerOf (const juce::File& sample);
+    /** The sample file, or the .tde / .tci it is stored in, exists. */
+    static bool sampleExists (const juce::File& sample);
+    /** A reader for a sample file or a sample inside a .tde / .tci (nullptr if unreadable). */
+    std::unique_ptr<juce::AudioFormatReader> createReader (const juce::File& sample);
     /** Folder where loaded .tde files are unpacked (Documents/Thruma/TDE). */
     static juce::File getTdeLibraryFolder();
     /** Save a drum / pad: its sample files (copied as they are), velocity ranges and round-robin mode. */
@@ -101,10 +145,11 @@ public:
     /** Save any set of layers (e.g. samples cut on the CREATE page) as a TDE; drum = instrument name or "Pad". */
     bool saveModelTde (const SlotModel& m, const juce::String& drum, const juce::String& name, const juce::File& dest, juce::String& error);
     /** Load a .tde (or .tci) onto a drum / pad (keeps its MIDI note and mixer settings). */
-    bool loadSlotTde (int slot, const juce::File& tde, juce::String& error, bool setProgress = true);
-    /** Load a Slate Trigger .tci onto a drum / pad: its samples are unpacked to WAV once (Documents/Thruma/TCI),
-        with its velocity layers and round robins. Files with several articulations use the first. */
-    bool loadSlotTci (int slot, const juce::File& tci, juce::String& error, bool setProgress = true);
+    bool loadSlotTde (int slot, const juce::File& tde, juce::String& error, bool setProgress = true, bool withMics = true);
+    /** Load a Slate Trigger .tci onto a drum / pad (samples are read from it into memory, nothing is unpacked),
+        with its velocity layers and round robins. Files with several articulations use the first.
+        withMics: the drum's other mic files next to it ("... - Room - ...") are loaded as its mics. */
+    bool loadSlotTci (int slot, const juce::File& tci, juce::String& error, bool setProgress = true, bool withMics = true);
     /** Save every drum and pad that has samples into a folder, one "<kit> - <drum>.tde" each. Returns how many were saved. */
     int saveAllTde (const juce::File& folder, juce::StringArray& errors);
     /** Load several .tde / .tci files at once: each goes onto the drum it was saved from (Snare -> Snare; a TCI by its name);
@@ -134,6 +179,17 @@ private:
     juce::AudioFormatManager formats;
     std::array<SlotModel, kNumKitSlots> slots;   // drums, then pads
     void givePadANote (int slot);
+    /** The layers of a .tci (samples named "<tci>/<name>.wav"; no kit change). */
+    bool readTciLayers (const juce::File& tci, std::vector<LayerModel>& layers, juce::String& error);
+    /** The contents of a .tde as a slot (layers, mics, round robin; samples "<tde>/samples/..."; no kit change). */
+    bool readTdeSlot (const juce::File& tde, SlotModel& out, juce::String& error);
+    // the last decoded .tci (its samples are read one after another while a drum loads); freed after loading
+    struct TciCache;
+    std::shared_ptr<TciCache> tciCache;
+    std::mutex tciMutex;
+    std::shared_ptr<TciCache> getTci (const juce::File& tci, juce::String& error);
+    void releaseTciCache() { std::lock_guard<std::mutex> l (tciMutex); tciCache.reset(); }
+    static juce::Time sampleTime (const juce::File& f);
     juce::String kitName { "Untitled Kit" };
     std::map<juce::String, std::pair<juce::Time, SamplePtr>> cache;   // path -> (mtime, sample)
     std::map<juce::String, SamplePtr> playCache;                       // path|rate -> resampled sample

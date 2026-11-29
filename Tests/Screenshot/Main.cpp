@@ -1,6 +1,7 @@
 // Dev tool: runs the plugin's processor on a synthetic drum session with a moving transport and
 // writes PNG snapshots of the editor pages. Usage: ThrumaScreenshot <out-dir>
 #include "../../Source/Plugin/UI/TrackerLane.h"
+#include "../../Source/Plugin/UI/SamplesPage.h"
 #include "../../Source/Plugin/PluginProcessor.h"
 #include "../TestSignals.h"
 #include <thread>
@@ -138,7 +139,35 @@ int main (int argc, char** argv)
                 juce::Thread::sleep (300);
             }
             if (p == (s.length * 7 / 10) / 256 * 256) { tp->auditionSlot (thruma::kNumInstruments, 0.9f); tp->auditionSlot ((int) thruma::Instrument::Kick, 0.9f); snap ("PLAYER", "player.png"); }
-            if (p == (s.length * 8 / 10) / 256 * 256) { snap ("SAMPLES", "samples.png"); }
+            if (p == (s.length * 8 / 10) / 256 * 256)
+            {
+                snap ("SAMPLES", "samples.png");
+                // the kick gets OH and Room mics (its own samples stand in), shown on SAMPLES and MIXER
+                auto& km = tp->getKitManager();
+                juce::Array<juce::File> kickFiles;
+                for (auto& l : km.getSlot ((int) thruma::Instrument::Kick).layers) kickFiles.addArray (l.files);
+                km.renameMic ((int) thruma::Instrument::Kick, 0, "In");
+                for (auto* nm : { "OH", "Room" })
+                {
+                    const int m = km.addMic ((int) thruma::Instrument::Kick, nm);
+                    km.assignFiles ((int) thruma::Instrument::Kick, kickFiles, m);
+                }
+                km.setMicMix ((int) thruma::Instrument::Kick, 2, -4.0f, 0.0f, false);
+                tp->syncMixer();
+                tp->rebuildKit();
+                juce::MessageManager::callAsync ([&]
+                {
+                    std::function<void (juce::Component*)> go = [&] (juce::Component* c)
+                    {
+                        if (auto* sp = dynamic_cast<thruma::ui::SamplesPage*> (c)) sp->selectSlot ((int) thruma::Instrument::Kick);
+                        if (auto* cb = dynamic_cast<juce::ComboBox*> (c); cb != nullptr && cb->getTooltip().startsWith ("Which mic")) cb->setSelectedId (3);
+                        for (auto* k : c->getChildren()) go (k);
+                    };
+                    go (ed.get());
+                });
+                juce::Thread::sleep (400);
+                snap ({}, "samples_mics.png");
+            }
             if (p == (s.length * 85 / 100) / 256 * 256)
             {
                 juce::Array<juce::File> many;

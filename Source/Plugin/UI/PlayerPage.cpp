@@ -214,6 +214,12 @@ juce::String PlayerPage::describe (int slot) const
     if (files == 0) return s + " - no samples (right-click or drop files to load)";
     s << " - " << files << (files == 1 ? " sample" : " samples");
     if (m.layers.size() > 1) s << " in " << (int) m.layers.size() << " velocity layers";
+    if (! m.mics.empty())
+    {
+        juce::StringArray names;
+        for (int k = 0; k <= (int) m.mics.size(); ++k) names.add (m.getMicName (k));
+        s << " - mics: " << names.joinIntoString (", ");
+    }
     if (m.midiNote >= 0) s << " - MIDI " << m.midiNote;
     return s;
 }
@@ -551,8 +557,13 @@ void PlayerPage::assign (int slot, const juce::Array<juce::File>& files, bool ad
                                                                                                    : f.getFileNameWithoutExtension());
     }
     juce::Component::SafePointer<PlayerPage> safe (this);
-    proc.runKitJob ([slot, all] (KitManager& k) { k.setProgressTotal (all.size()); k.assignFiles (slot, all); },
-                    [safe] { if (safe != nullptr) safe->kitLoaded(); });
+    proc.runKitJob ([slot, all, add] (KitManager& k)
+    {
+        k.setProgressTotal (all.size());
+        if (! add)   // new samples replace the drum: its old mics (room, overheads...) go too
+            for (int m = (int) k.getSlot (slot).mics.size(); m >= 1; --m) k.removeMic (slot, m);
+        k.assignFiles (slot, all);
+    }, [safe] { if (safe != nullptr) safe->kitLoaded(); });
 }
 
 void PlayerPage::kitEdited()

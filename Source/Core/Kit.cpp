@@ -89,6 +89,13 @@ void InstrumentSlot::finalise()
     layers.erase (std::remove_if (layers.begin(), layers.end(), [] (const VelocityLayer& l) { return l.samples.empty(); }),
                   layers.end());
     std::stable_sort (layers.begin(), layers.end(), [] (const VelocityLayer& a, const VelocityLayer& b) { return a.velHi < b.velHi; });
+    if (mics.size() > (size_t) kMaxMics) mics.resize ((size_t) kMaxMics);
+    for (auto& m : mics)
+    {
+        m.layers.erase (std::remove_if (m.layers.begin(), m.layers.end(), [] (const VelocityLayer& l) { return l.samples.empty(); }),
+                        m.layers.end());
+        std::stable_sort (m.layers.begin(), m.layers.end(), [] (const VelocityLayer& a, const VelocityLayer& b) { return a.velHi < b.velHi; });
+    }
     maxPeakDb = -150.0f;
     for (auto& l : layers)
         for (auto& s : l.samples)
@@ -120,17 +127,20 @@ std::unique_ptr<Kit> Kit::resampledTo (double rate) const
     std::map<const SampleData*, SamplePtr> done;
     for (auto& slot : k->slots)
     {
-        for (auto& layer : slot.layers)
+        auto convert = [&] (std::vector<VelocityLayer>& layers)
         {
-            for (auto& s : layer.samples)
-            {
-                if (s == nullptr || std::abs (s->playRate - rate) < 1e-6) continue;
-                auto it = done.find (s.get());
-                if (it == done.end())
-                    it = done.emplace (s.get(), s->withPlaybackRate (rate)).first;
-                s = it->second;
-            }
-        }
+            for (auto& layer : layers)
+                for (auto& s : layer.samples)
+                {
+                    if (s == nullptr || std::abs (s->playRate - rate) < 1e-6) continue;
+                    auto it = done.find (s.get());
+                    if (it == done.end())
+                        it = done.emplace (s.get(), s->withPlaybackRate (rate)).first;
+                    s = it->second;
+                }
+        };
+        convert (slot.layers);
+        for (auto& m : slot.mics) convert (m.layers);
         slot.finalise();
     }
     return k;

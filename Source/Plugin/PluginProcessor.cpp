@@ -1056,6 +1056,19 @@ void ThrumaProcessor::syncMixer (bool userChange)
         s.mute.store (m.mute);
         s.solo.store (m.solo);
         s.output.store (m.output);
+        for (int k = 0; k < kMaxMics; ++k)
+        {
+            auto& mm = s.mics[(size_t) k];
+            if (k < (int) m.mics.size())
+            {
+                const auto& mic = m.mics[(size_t) k];
+                mm.gain.store (mic.volumeDb <= -99.0f ? 0.0f : juce::Decibels::decibelsToGain (mic.volumeDb));
+                mm.pan.store (mic.pan);
+                mm.mute.store (mic.mute);
+                mm.output.store (mic.output);
+            }
+            else { mm.gain.store (1.0f); mm.pan.store (0.0f); mm.mute.store (false); mm.output.store (-1); }
+        }
         anySolo = anySolo || m.solo;
     }
     mixer.anySolo.store (anySolo);

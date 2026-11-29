@@ -50,9 +50,20 @@ struct VelocityLayer
     std::vector<SamplePtr> samples;        // round-robin group
 };
 
+/** Extra microphones of one drum (room, overheads, sub...): each has its own layers and round robins,
+    and every hit plays all of them with the same layer / round robin as the main mic. */
+constexpr int kMaxMics = 8;
+
+struct MicSet
+{
+    std::string name;                      // "Room", "OH", ...
+    std::vector<VelocityLayer> layers;     // sorted by velHi ascending (like the main mic)
+};
+
 struct InstrumentSlot
 {
-    std::vector<VelocityLayer> layers;     // sorted by velHi ascending
+    std::vector<VelocityLayer> layers;     // the main mic; sorted by velHi ascending
+    std::vector<MicSet> mics;              // extra mics (at most kMaxMics)
     RoundRobinMode rrMode = RoundRobinMode::Cycle;
     int midiNote = 36;
     float maxPeakDb = -150.0f;             // loudest sample in this slot (for velocity normalisation)

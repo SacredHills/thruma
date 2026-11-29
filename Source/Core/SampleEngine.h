@@ -52,7 +52,17 @@ struct SlotMixer
         std::atomic<float> pan { 0.0f };      // -1 left .. +1 right
         std::atomic<bool>  mute { false }, solo { false };
         std::atomic<int>   output { 0 };      // 0 = main output, k = extra output k (Out k+1)
-        std::atomic<float> meter { 0.0f };    // peak since the UI last read it (exchange 0)
+        std::atomic<float> meter { 0.0f };    // peak since the UI last read it (exchange 0); all the drum's mics
+        /** The drum's extra mics: their own volume / pan / mute / output, under the drum's volume / mute / solo. */
+        struct Mic
+        {
+            std::atomic<float> gain { 1.0f };
+            std::atomic<float> pan { 0.0f };
+            std::atomic<bool>  mute { false };
+            std::atomic<int>   output { -1 };  // -1 = same output as the drum
+            std::atomic<float> meter { 0.0f };
+        };
+        std::array<Mic, kMaxMics> mics;
     };
     std::array<Slot, kNumKitSlots> slots;
     std::atomic<bool> anySolo { false };
@@ -61,7 +71,7 @@ struct SlotMixer
 class SampleEngine
 {
 public:
-    static constexpr int kMaxVoices = 64;
+    static constexpr int kMaxVoices = 160;   // room for several mics per hit
     static constexpr int kMaxVoicesPerInstrument = 8;
     static constexpr int kMaxLayers = 32;
 
@@ -87,8 +97,9 @@ public:
     /** Oldest sequence number of 'domain' (0 = kit, others = caller-defined) referenced by any voice; 'fallback' if none. */
     uint64_t getOldestSeqInUse (int domain, uint64_t fallback) const noexcept;
 
-    /** For tests: which sample (and layer index) the last trigger selected. */
+    /** For tests: which sample (and layer index) the last trigger selected (main mic), and per extra mic. */
     const SampleData* getLastTriggeredSample() const noexcept { return lastSample; }
+    const SampleData* getLastTriggeredMicSample (int mic) const noexcept { return mic >= 0 && mic < kMaxMics ? lastMicSample[(size_t) mic] : nullptr; }
     int getLastTriggeredLayer() const noexcept { return lastLayer; }
     /** Optional: report every kit hit here (nullptr = off). */
     void setHitMonitor (HitMonitor* m) noexcept { monitor = m; }
@@ -102,6 +113,7 @@ private:
         uint64_t seq = 0;
         int domain = 0;
         int instrument = -1;
+        int mic = -1;            // -1 = the drum's main mic, k = its extra mic k
         int64_t readPos = 0;     // negative = still waiting to start
         int end = 0;
         float gainL = 0, gainR = 0;
@@ -112,7 +124,7 @@ private:
         float mixL = -1.0f, mixR = -1.0f;     // current mixer gains (ramped); -1 = not yet set
     };
 
-    Voice* allocateVoice (int instrument) noexcept;
+    Voice* allocateVoice (int instrument, int mic = -1) noexcept;
     uint32_t nextRandom() noexcept;
 
     double sr = 48000.0;
@@ -125,6 +137,7 @@ private:
     uint32_t rng = 0x9E3779B9u;
     int fadeOutSamples = 128, fadeInSamples = 48;
     const SampleData* lastSample = nullptr;
+    std::array<const SampleData*, kMaxMics> lastMicSample {};
     int lastLayer = -1;
 };
 

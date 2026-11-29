@@ -25,6 +25,7 @@ void SampleEngine::reset() noexcept
     ageCounter = 0;
     rng = 0x9E3779B9u;
     lastSample = nullptr;
+    lastMicSample.fill (nullptr);
     lastLayer = -1;
 }
 
@@ -34,16 +35,16 @@ uint32_t SampleEngine::nextRandom() noexcept
     return rng;
 }
 
-SampleEngine::Voice* SampleEngine::allocateVoice (int instrument) noexcept
+SampleEngine::Voice* SampleEngine::allocateVoice (int instrument, int mic) noexcept
 {
-    // Enforce per-instrument polyphony: fade the oldest voice of this instrument if at the limit.
+    // Enforce per-instrument polyphony (per mic): fade the oldest voice of this instrument if at the limit.
     if (instrument >= 0)
     {
         int count = 0;
         Voice* oldest = nullptr;
         for (auto& v : voices)
         {
-            if (v.active && v.instrument == instrument && v.fadeOutLeft < 0)
+            if (v.active && v.instrument == instrument && v.mic == mic && v.fadeOutLeft < 0)
             {
                 ++count;
                 if (oldest == nullptr || v.age < oldest->age) oldest = &v;
@@ -82,24 +83,29 @@ void SampleEngine::trigger (const Kit& kit, uint64_t kitSeq, Instrument inst, fl
     velocity = std::clamp (velocity, 0.0f, 1.0f);
 
     // --- velocity layer ---
-    int layerIdx = -1;
-    const int nLayers = std::min ((int) slot.layers.size(), kMaxLayers);
-    for (int l = 0; l < nLayers; ++l)
+    auto findLayer = [velocity] (const std::vector<VelocityLayer>& layers)
     {
-        const auto& L = slot.layers[(size_t) l];
-        if (velocity >= L.velLo && velocity <= L.velHi && ! L.samples.empty()) { layerIdx = l; break; }
-    }
-    if (layerIdx < 0)
-    {
-        float bestDist = std::numeric_limits<float>::max();
-        for (int l = 0; l < nLayers; ++l)
+        int idx = -1;
+        const int nl = std::min ((int) layers.size(), kMaxLayers);
+        for (int l = 0; l < nl; ++l)
         {
-            const auto& L = slot.layers[(size_t) l];
-            if (L.samples.empty()) continue;
-            const float d = std::min (std::abs (velocity - L.velLo), std::abs (velocity - L.velHi));
-            if (d < bestDist) { bestDist = d; layerIdx = l; }
+            const auto& L = layers[(size_t) l];
+            if (velocity >= L.velLo && velocity <= L.velHi && ! L.samples.empty()) { idx = l; break; }
         }
-    }
+        if (idx < 0)
+        {
+            float bestDist = std::numeric_limits<float>::max();
+            for (int l = 0; l < nl; ++l)
+            {
+                const auto& L = layers[(size_t) l];
+                if (L.samples.empty()) continue;
+                const float d = std::min (std::abs (velocity - L.velLo), std::abs (velocity - L.velHi));
+                if (d < bestDist) { bestDist = d; idx = l; }
+            }
+        }
+        return idx;
+    };
+    const int layerIdx = findLayer (slot.layers);
     if (layerIdx < 0) return;
     const auto& layer = slot.layers[(size_t) layerIdx];
     const int n = (int) layer.samples.size();
@@ -140,7 +146,7 @@ void SampleEngine::trigger (const Kit& kit, uint64_t kitSeq, Instrument inst, fl
     float g = dbToGain (relDb + ps.gainDb);
     if (ps.invertPolarity) g = -g;
 
-    Voice* v = allocateVoice (ii);
+    Voice* v = allocateVoice (ii, -1);
     if (v == nullptr) return;
 
     const int userTrim = std::max (0, ps.startOffset);
@@ -156,6 +162,34 @@ void SampleEngine::trigger (const Kit& kit, uint64_t kitSeq, Instrument inst, fl
     v->fadeInLen = v->fadeInLeft = userTrim > 0 ? fadeInSamples : 0;
     v->age = ++ageCounter;
     v->active = true;
+
+    // --- the drum's other mics: the same hit (same layer and round robin when they have the same layout,
+    //     as libraries do), the same gain and the same start, so the mics stay in phase with each other ---
+    const int nMics = std::min ((int) slot.mics.size(), kMaxMics);
+    for (int m = 0; m < nMics; ++m)
+    {
+        const auto& mic = slot.mics[(size_t) m];
+        lastMicSample[(size_t) m] = nullptr;
+        const int ml = mic.layers.size() == slot.layers.size() ? layerIdx : findLayer (mic.layers);
+        if (ml < 0 || mic.layers[(size_t) ml].samples.empty()) continue;
+        const auto& mlay = mic.layers[(size_t) ml];
+        const SampleData* ms = mlay.samples[(size_t) pick % mlay.samples.size()].get();
+        if (ms == nullptr || ms->getLength() == 0) continue;
+        lastMicSample[(size_t) m] = ms;
+        Voice* mv = allocateVoice (ii, m);
+        if (mv == nullptr) continue;
+        *mv = Voice {};
+        mv->sample = ms;
+        mv->seq = kitSeq;
+        mv->instrument = ii;
+        mv->mic = m;
+        mv->readPos = (int64_t) std::clamp (skip, 0, ms->getLength() - 1) - (int64_t) std::max (0, startDelay);
+        mv->end = ms->getLength();
+        mv->gainL = mv->gainR = g;
+        mv->fadeInLen = mv->fadeInLeft = userTrim > 0 ? fadeInSamples : 0;
+        mv->age = ++ageCounter;
+        mv->active = true;
+    }
 }
 
 void SampleEngine::triggerSample (const SampleData* s, int domain, uint64_t seq, float gain, int startDelay, int instrumentTag) noexcept
@@ -202,18 +236,30 @@ void SampleEngine::render (float* const* outMain, int numChannelsMain, int n, co
         // where it plays: the main output, or the extra output its drum / pad is routed to (if that one is on)
         float* const* out = outMain;
         int numChannels = numChannelsMain;
+        const SlotMixer::Slot::Mic* micMix = mixed && v.mic >= 0 && v.mic < kMaxMics ? &mixer->slots[(size_t) v.instrument].mics[(size_t) v.mic] : nullptr;
         if (mixed && aux != nullptr)
-            if (const int o = mixer->slots[(size_t) v.instrument].output.load (std::memory_order_relaxed); o > 0 && o <= AuxTargets::kMax && aux->numCh[o - 1] > 0)
+        {
+            int o = mixer->slots[(size_t) v.instrument].output.load (std::memory_order_relaxed);
+            if (micMix != nullptr)
+                if (const int mo = micMix->output.load (std::memory_order_relaxed); mo >= 0) o = mo;
+            if (o > 0 && o <= AuxTargets::kMax && aux->numCh[o - 1] > 0)
             {
                 out = aux->ch[o - 1];
                 numChannels = aux->numCh[o - 1];
             }
+        }
         if (mixed)
         {
             const auto& m = mixer->slots[(size_t) v.instrument];
             float g = m.gain.load (std::memory_order_relaxed);
             if (m.mute.load (std::memory_order_relaxed) || (anySolo && ! m.solo.load (std::memory_order_relaxed))) g = 0.0f;
-            const float pan = std::clamp (m.pan.load (std::memory_order_relaxed), -1.0f, 1.0f);
+            float panRaw = m.pan.load (std::memory_order_relaxed);
+            if (micMix != nullptr)
+            {
+                g *= micMix->mute.load (std::memory_order_relaxed) ? 0.0f : micMix->gain.load (std::memory_order_relaxed);
+                panRaw = micMix->pan.load (std::memory_order_relaxed);
+            }
+            const float pan = std::clamp (panRaw, -1.0f, 1.0f);
             if (numChannels == 1) tL = tR = g;
             else if (stereoSrc) { tL = g * std::min (1.0f, 1.0f - pan); tR = g * std::min (1.0f, 1.0f + pan); }
             else
@@ -266,6 +312,11 @@ void SampleEngine::render (float* const* outMain, int numChannelsMain, int n, co
         v.mixL = tL;
         v.mixR = tR;
         if (mixed) peaks[(size_t) v.instrument] = std::max (peaks[(size_t) v.instrument], pk);
+        if (micMix != nullptr && pk > 0.0f)
+        {
+            auto& mm = mixer->slots[(size_t) v.instrument].mics[(size_t) v.mic].meter;
+            if (pk > mm.load (std::memory_order_relaxed)) mm.store (pk, std::memory_order_relaxed);
+        }
     }
     if (mixer != nullptr)
         for (int i = 0; i < kNumKitSlots; ++i)

@@ -263,7 +263,11 @@ void ReplacePage::timerCallback()
         s << "MIDI file: " << proc.getMidiFileName() << " (" << proc.getMidiFileNoteCount() << " notes) plays the kit with the song.\n\n";
     if (files == 0) s << "No samples for " << getInstrumentName ((Instrument) currentSlot()) << " yet: drop WAV files here or use SAMPLES. "
                          "The original drum plays unchanged until then (Blend then only sets the level of MIDI-played samples).";
-    else s << files << " samples, " << (int) slot.layers.size() << " velocity layers";
+    else
+    {
+        s << files << " samples, " << (int) slot.layers.size() << " velocity layers";
+        if (! slot.mics.empty()) s << ", " << (int) slot.mics.size() + 1 << " mics";
+    }
     if (message.isNotEmpty() && juce::Time::getMillisecondCounter() - messageTime < 6000)
         s = message + "\n\n" + s;
     info.setText (s, juce::dontSendNotification);

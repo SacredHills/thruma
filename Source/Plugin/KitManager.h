@@ -146,6 +146,12 @@ public:
     bool saveModelTde (const SlotModel& m, const juce::String& drum, const juce::String& name, const juce::File& dest, juce::String& error);
     /** Load a .tde (or .tci) onto a drum / pad (keeps its MIDI note and mixer settings). */
     bool loadSlotTde (int slot, const juce::File& tde, juce::String& error, bool setProgress = true, bool withMics = true);
+    /** Load several .tde / .tci onto ONE drum / pad: the close mic (In, Close, Top... - or else the first file) is its
+        main mic, every other file becomes one of its mics (named by its mic word, or else its file name; a TDE's own
+        mics come along). One file: like loadSlotTde (its mic files from the folder come with it). Keeps the drum's
+        MIDI note and mixer settings, and the settings of mics with the same name. 'error' may hold a note
+        (e.g. files left out past the mic limit) even when it returns true. */
+    bool loadSlotFiles (int slot, const juce::Array<juce::File>& files, juce::String& error, bool setProgress = true);
     /** Load a Slate Trigger .tci onto a drum / pad (samples are read from it into memory, nothing is unpacked),
         with its velocity layers and round robins. Files with several articulations use the first.
         withMics: the drum's other mic files next to it ("... - Room - ...") are loaded as its mics. */

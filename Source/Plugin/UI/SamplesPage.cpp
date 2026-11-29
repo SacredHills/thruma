@@ -345,7 +345,8 @@ SamplesPage::SamplesPage (ThrumaProcessor& p) : proc (p)
     addAndMakeVisible (autoVelBtn);
     addAndMakeVisible (clearInstBtn);
     saveTdeBtn.setTooltip ("Save this drum - all its samples, velocity layers and round robin - as one .tde file.");
-    loadTdeBtn.setTooltip ("Load a .tde (or a Slate Trigger .tci) onto this drum - you can also drop one here.");
+    loadTdeBtn.setTooltip ("Load a .tde (or a Slate Trigger .tci) onto this drum - you can also drop one here.\n"
+                           "Pick several (In, Room, OH...): the close mic becomes the main mic and every other file one of its mics.");
     saveTdeBtn.onClick = [this]
     {
         const int slot = selectedInstrument;
@@ -366,10 +367,12 @@ SamplesPage::SamplesPage (ThrumaProcessor& p) : proc (p)
     {
         const int slot = selectedInstrument;
         juce::Component::SafePointer<SamplesPage> safe (this);
-        chooser = std::make_unique<juce::FileChooser> ("Load TDE or TCI for " + proc.getKitManager().getSlotName (slot), KitManager::getTdeLibraryFolder().getParentDirectory(), KitManager::drumFilePattern());
-        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [safe, slot] (const juce::FileChooser& fc)
+        chooser = std::make_unique<juce::FileChooser> ("Load TDE or TCI for " + proc.getKitManager().getSlotName (slot) + " (pick several: the others become its mics)",
+                                                       KitManager::getTdeLibraryFolder().getParentDirectory(), KitManager::drumFilePattern());
+        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::canSelectMultipleItems,
+                              [safe, slot] (const juce::FileChooser& fc)
         {
-            if (safe != nullptr && fc.getResult() != juce::File()) safe->loadTde (slot, fc.getResult());
+            if (safe != nullptr && ! fc.getResults().isEmpty()) safe->loadTde (slot, fc.getResults());
         });
     };
     addAndMakeVisible (saveTdeBtn);
@@ -643,20 +646,25 @@ void SamplesPage::filesDropped (const juce::StringArray& files, int, int)
             proc.runKitJob ([file] (KitManager& km) { km.importFolder (file); }, [safe] { if (safe != nullptr) safe->refreshNow(); });
             continue;
         }
-        if (KitManager::isDrumFile (file)) { loadTde (selectedInstrument, file); return; }
+        if (KitManager::isDrumFile (file)) { loadTde (selectedInstrument, { file }); return; }
         if (KitManager::isAudioFile (file)) fs.add (file);
     }
     if (! fs.isEmpty()) addFiles (fs);
 }
 
-void SamplesPage::loadTde (int slot, const juce::File& f)
+void SamplesPage::loadTde (int slot, const juce::Array<juce::File>& files)
 {
     auto err = std::make_shared<juce::String>();
     juce::Component::SafePointer<SamplesPage> safe (this);
-    proc.runKitJob ([slot, f, err] (KitManager& km) { km.loadSlotTde (slot, f, *err); }, [safe, f, err]
+    proc.runKitJob ([slot, files, err] (KitManager& km) { km.loadSlotFiles (slot, files, *err); }, [safe, files, err, slot]
     {
         if (safe == nullptr) return;
-        safe->hint.setText (err->isEmpty() ? "Loaded " + f.getFileName() : *err, juce::dontSendNotification);
+        const auto m = safe->proc.getKitManager().getSlot (slot);
+        safe->hint.setText (err->isNotEmpty() ? *err
+                                              : "Loaded " + (files.size() == 1 ? files[0].getFileName() : juce::String (files.size()) + " files")
+                                                    + (m.mics.empty() ? juce::String() : " - " + juce::String ((int) m.mics.size() + 1) + " mics"),
+                            juce::dontSendNotification);
+        safe->proc.syncMixer();
         safe->refreshNow();
     });
 }
@@ -717,7 +725,7 @@ void SamplesPage::refreshDetail()
 
 void SamplesPage::loadTdes (const juce::Array<juce::File>& files)
 {
-    if (files.size() == 1) { loadTde (selectedInstrument, files[0]); return; }
+    if (files.size() == 1) { loadTde (selectedInstrument, files); return; }
     auto errors = std::make_shared<juce::StringArray>();
     auto n = std::make_shared<int> (0);
     juce::Component::SafePointer<SamplesPage> safe (this);

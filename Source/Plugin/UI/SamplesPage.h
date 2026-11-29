@@ -101,7 +101,8 @@ private:
     juce::ComboBox rrMode;
     juce::TextButton autoVelBtn { "Auto velocity" }, clearInstBtn { "Clear" }, saveTdeBtn { "Save TDE..." }, loadTdeBtn { "Load TDE..." },
                      saveAllTdeBtn { "Save All TDE..." }, loadTdesBtn { "Load TDEs..." };
-    void loadTde (int slot, const juce::File& f);
+    /** One or more .tde / .tci onto one drum (several: the others become its mics). */
+    void loadTde (int slot, const juce::Array<juce::File>& files);
     void loadTdes (const juce::Array<juce::File>& files);
     juce::Viewport layerViewport;
     juce::Component layerHolder;

@@ -479,17 +479,25 @@ void PlayerPage::chooseTde (int slot, bool save)
         });
         return;
     }
-    chooser = std::make_unique<juce::FileChooser> ("Load TDE or TCI for " + km.getSlotName (slot), base, KitManager::drumFilePattern());
-    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [safe, slot] (const juce::FileChooser& fc)
+    chooser = std::make_unique<juce::FileChooser> ("Load TDE or TCI for " + km.getSlotName (slot) + " (pick several: the others become its mics)", base, KitManager::drumFilePattern());
+    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::canSelectMultipleItems,
+                          [safe, slot] (const juce::FileChooser& fc)
     {
-        if (safe != nullptr && fc.getResult() != juce::File()) safe->loadTde (slot, fc.getResult());
+        if (safe != nullptr && ! fc.getResults().isEmpty()) safe->loadTde (slot, fc.getResults());
     });
 }
 
-void PlayerPage::loadTde (int slot, const juce::File& f)
+void PlayerPage::loadTde (int slot, const juce::Array<juce::File>& files)
 {
     juce::Component::SafePointer<PlayerPage> safe (this);
-    proc.runKitJob ([slot, f] (KitManager& km) { juce::String err; km.loadSlotTde (slot, f, err); }, [safe] { if (safe != nullptr) safe->kitLoaded(); });
+    auto err = std::make_shared<juce::String>();
+    proc.runKitJob ([slot, files, err] (KitManager& km) { km.loadSlotFiles (slot, files, *err); }, [safe, err]
+    {
+        if (safe == nullptr) return;
+        safe->kitLoaded();
+        if (err->isNotEmpty())
+            juce::AlertWindow::showAsync (juce::MessageBoxOptions().withTitle ("Load TDE / TCI").withMessage (*err).withButton ("OK"), nullptr);
+    });
 }
 
 void PlayerPage::setMidiNote (int slot, int note)
@@ -591,9 +599,10 @@ void PlayerPage::filesDropped (const juce::StringArray& paths, int x, int y)
     const int slot = slotAt ({ (float) x, (float) y });
     juce::Array<juce::File> files, tdes;
     for (auto& path : paths) if (KitManager::isDrumFile (juce::File (path))) tdes.add (juce::File (path));
-    if (tdes.size() > 1 || (tdes.size() == 1 && slot < 0))
+    if (! tdes.isEmpty() && slot >= 0) { loadTde (slot, tdes); return; }   // onto a drum: all onto it (the others as its mics)
+    if (! tdes.isEmpty())
     {
-        // several TDEs (or one dropped off the drums): each goes onto the drum it was saved from
+        // dropped off the drums: each goes onto the drum it was saved from
         juce::Component::SafePointer<PlayerPage> safe (this);
         proc.runKitJob ([tdes] (KitManager& km) { juce::StringArray errors; km.loadTdeFiles (tdes, errors); },
                         [safe] { if (safe != nullptr) safe->kitLoaded(); });
@@ -612,7 +621,7 @@ void PlayerPage::filesDropped (const juce::StringArray& paths, int x, int y)
             }
             for (const auto& entry : juce::RangedDirectoryIterator (f, true, "*.wav;*.wave;*.aif;*.aiff;*.flac")) files.add (entry.getFile());
         }
-        else if (KitManager::isDrumFile (f) && slot >= 0) { loadTde (slot, f); return; }
+        else if (KitManager::isDrumFile (f) && slot >= 0) { loadTde (slot, { f }); return; }
         else if (KitManager::isAudioFile (f)) files.add (f);
     }
     if (slot >= 0) assign (slot, files, false);

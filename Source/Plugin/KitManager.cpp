@@ -876,6 +876,122 @@ bool KitManager::readTdeSlot (const juce::File& tde, SlotModel& out, juce::Strin
     return true;
 }
 
+bool KitManager::loadSlotFiles (int slot, const juce::Array<juce::File>& filesIn, juce::String& error, bool setProgress)
+{
+    juce::Array<juce::File> files;
+    for (auto& f : filesIn) if (isDrumFile (f)) files.addIfNotAlreadyThere (f);
+    if (files.isEmpty()) { error = "No .tde or .tci files to load."; return false; }
+    if (files.size() == 1) return loadSlotTde (slot, files[0], error, setProgress);
+
+    // close mics first; files without a mic word keep the order they were picked in, after the named close mics
+    std::stable_sort (files.begin(), files.end(), [] (const juce::File& a, const juce::File& b)
+    {
+        auto rank = [] (const juce::File& f) { const int r = micRank (findMicName (f.getFileNameWithoutExtension())); return r < 0 ? 1000 : r; };
+        return rank (a) < rank (b);
+    });
+    // a file with no mic word goes first only if no file names a mic
+    if (findMicName (files.getFirst().getFileNameWithoutExtension()).isEmpty())
+        for (int i = 1; i < files.size(); ++i)
+            if (findMicName (files[i].getFileNameWithoutExtension()).isNotEmpty()) { files.move (i, 0); break; }
+
+    if (setProgress && getProgressPhase() != LoadPhase::None)
+    {
+        int total = 0;
+        for (auto& f : files)
+        {
+            if (isTciFile (f))
+            {
+                juce::MemoryBlock head;
+                juce::FileInputStream in (f);
+                if (in.openedOk()) in.readIntoMemoryBlock (head, 1024);
+                total += juce::jmax (1, thruma::peekTciSampleCount ((const uint8_t*) head.getData(), head.getSize()));
+            }
+            else
+            {
+                juce::ZipFile zip (f);
+                juce::String json; juce::var v;
+                if (readTdeHeader (zip, json, v)) total += countTdeSamples (v);
+            }
+        }
+        setProgressTotal (total);
+    }
+
+    SlotModel t;
+    bool haveMain = false;
+    juce::StringArray problems;
+    int leftOut = 0;
+    auto uniqueName = [&t] (juce::String n)
+    {
+        auto taken = [&t] (const juce::String& x)
+        {
+            if (t.getMicName (0).equalsIgnoreCase (x)) return true;
+            for (auto& m : t.mics) if (m.name.equalsIgnoreCase (x)) return true;
+            return false;
+        };
+        if (! taken (n)) return n;
+        for (int k = 2;; ++k) if (! taken (n + " " + juce::String (k))) return n + " " + juce::String (k);
+    };
+    for (auto& f : files)
+    {
+        SlotModel one;
+        juce::String e;
+        if (isTciFile (f))
+        {
+            if (! readTciLayers (f, one.layers, e)) { problems.add (e); continue; }
+            for (auto& L : one.layers) for (auto& sf : L.files) loadSample (sf);   // while its TCI is decoded
+        }
+        else if (! readTdeSlot (f, one, e)) { problems.add (e); continue; }
+        const auto word = findMicName (f.getFileNameWithoutExtension());
+        // a mic is named by the mic word in its file name, or else after the file ("Kick 9.tde" -> "Kick 9")
+        const auto name = word.isNotEmpty() ? word : f.getFileNameWithoutExtension();
+        if (! haveMain)
+        {
+            t.layers = one.layers;
+            t.rrMode = one.rrMode;
+            t.micName = word.isNotEmpty() ? word : one.micName;   // the main mic: its word, or the TDE's own name for it
+            t.name = one.name.isNotEmpty() ? one.name : f.getFileNameWithoutExtension();
+            haveMain = true;
+        }
+        else
+        {
+            if ((int) t.mics.size() >= kMaxMics) { ++leftOut; continue; }
+            MicModel m;
+            m.name = uniqueName (name);
+            m.layers = one.layers;
+            t.mics.push_back (m);
+        }
+        for (auto& om : one.mics)   // a TDE's own mics come along
+        {
+            if ((int) t.mics.size() >= kMaxMics) { ++leftOut; continue; }
+            auto m = om;
+            m.name = uniqueName (om.name);
+            t.mics.push_back (m);
+        }
+    }
+    releaseTciCache();
+    if (! haveMain) { error = problems.isEmpty() ? "Nothing could be loaded." : problems[0]; return false; }
+    juce::Array<juce::File> all;
+    for (auto& L : t.layers) all.addArray (L.files);
+    for (auto& m : t.mics) for (auto& L : m.layers) all.addArray (L.files);
+    for (auto& f : all) loadSample (f);   // TDE samples (TCI ones are cached already)
+
+    if (leftOut > 0) problems.add (juce::String (leftOut) + " left out: a drum has at most " + juce::String (kMaxMics + 1) + " mics");
+    error = problems.joinIntoString ("; ");
+
+    std::lock_guard<std::recursive_mutex> l (mutex);
+    givePadANote (slot);
+    auto& s = slots[(size_t) slot];
+    s.layers = t.layers;
+    s.micName = t.micName;
+    for (auto& m : t.mics)
+        for (auto& old : s.mics)
+            if (old.name == m.name) { m.output = old.output; m.volumeDb = old.volumeDb; m.pan = old.pan; m.mute = old.mute; }
+    s.mics = t.mics;
+    s.rrMode = t.rrMode;
+    if (isPadSlot (slot) && s.name.isEmpty()) s.name = t.name;
+    return true;
+}
+
 bool KitManager::loadSlotTde (int slot, const juce::File& tde, juce::String& error, bool setProgress, bool withMics)
 {
     if (isTciFile (tde)) return loadSlotTci (slot, tde, error, setProgress, withMics);

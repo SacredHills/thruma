@@ -705,6 +705,40 @@ int main()
         check (added == 1 && km.getSlot ((int) Instrument::Tom1).mics[0].name == "Overheads", "mics: Add Mic + Rename");
         km.removeMic ((int) Instrument::Tom1, 1);
         check (km.getSlot ((int) Instrument::Tom1).mics.empty(), "mics: Remove Mic");
+        // Load TDE / TCI for one drum with several files picked: the close mic is the main mic, the rest become mics
+        {
+            const auto fClick = dir.getChildFile ("Extra Click.tci"), fA = dir.getChildFile ("Alpha.tci"), fB = dir.getChildFile ("Beta.tci");
+            makeTci (fClick, 5); makeTci (fA, 6); makeTci (fB, 7);
+            km.setMicMix ((int) Instrument::Tom2, 0, 0.0f, 0.0f, false);
+            juce::String e;
+            // picked in this order: Room, Extra Click, the kick TDE with its own mics, In
+            km.loadSlotFiles ((int) Instrument::Tom2, { fRoom, fClick, tde, fIn }, e);   // first load: then set a Room level, load again
+            const int roomMic = [&] { auto t = km.getSlot ((int) Instrument::Tom2); for (int i = 0; i < (int) t.mics.size(); ++i) if (t.mics[(size_t) i].name == "Room") return i + 1; return -1; }();
+            km.setMicMix ((int) Instrument::Tom2, roomMic, -9.0f, 0.2f, false);
+            const bool ok3 = km.loadSlotFiles ((int) Instrument::Tom2, { fRoom, fClick, tde, fIn }, e);
+            const auto t2 = km.getSlot ((int) Instrument::Tom2);
+            juce::StringArray names;
+            for (auto& m : t2.mics) names.add (m.name);
+            check (ok3 && t2.getMicName (0) == "In" && names.joinIntoString (",") == "Room,Extra Click,Kick 9,OH,Room 2",
+                   "Load TDE / TCI with several files: main In, mics " + names.joinIntoString (", ") + " " + e);
+            bool keptMix = false;
+            for (auto& m : t2.mics) if (m.name == "Room") keptMix = std::abs (m.volumeDb + 9.0f) < 1e-4f;
+            check (keptMix, "loading again keeps a mic's mixer settings (Room at -9 dB)");
+            auto kit3 = km.buildKit (48000.0);
+            const auto& ts = kit3->slots[(size_t) Instrument::Tom2];
+            check (ts.mics.size() == 5 && code (ts.layers[0].samples[0].get()) == 1005 && code (ts.mics[1].layers[0].samples[0].get()) == 5005,
+                   "the picked files play as the drum's mics (In main, Extra Click a mic)");
+            // files without mic words: the first picked is the main mic, the other one a mic named after its file
+            km.loadSlotFiles ((int) Instrument::Tom3, { fA, fB }, e);
+            const auto t3 = km.getSlot ((int) Instrument::Tom3);
+            check (t3.mics.size() == 1 && t3.mics[0].name == "Beta" && t3.getMicName (0) == "Main", "unnamed files: first is the main mic, the other the \"Beta\" mic");
+            // past the limit: the extra files are left out with a note
+            juce::Array<juce::File> many;
+            for (int i = 0; i < 11; ++i) { auto f = dir.getChildFile ("Many " + juce::String (i) + ".tci"); makeTci (f, 1); many.add (f); }
+            juce::String e4;
+            const bool ok4 = km.loadSlotFiles ((int) Instrument::Tom4, many, e4);
+            check (ok4 && km.getSlot ((int) Instrument::Tom4).mics.size() == (size_t) kMaxMics && e4.contains ("left out"), "more than 9 files: 9 mics, the rest left out: " + e4);
+        }
         dir.deleteRecursively();
     }
 

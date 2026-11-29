@@ -4,6 +4,7 @@
 #include "../../Source/Plugin/UI/TrackerLane.h"
 #include "../../Source/Plugin/UI/SamplesPage.h"
 #include "../../Source/Plugin/UI/PlayerPage.h"
+#include "TciReader.h"
 #include <random>
 #include <set>
 using namespace thruma;
@@ -503,6 +504,103 @@ int main()
         check (got && trk.slices.size() == 24, "CREATE: Use Track Audio takes REPLACE's audio (" + juce::String ((int) trk.slices.size()) + " hits)");
         folder.deleteRecursively();
         tde.deleteFile();
+    }
+
+    // ---- 3g) Slate Trigger .tci: loads onto a drum with its velocity layers and round robins, bit-exact ----
+    {
+        // a small TCI: 3 layers (velocity 0 / 40 / 90) x 2 round robins, stereo; the loudest goes past full scale
+        std::vector<uint8_t> f (0x40, 0);
+        const char magic[] = "TRIGGER COMPRESSED INSTRUMENT";
+        std::memcpy (f.data(), magic, sizeof (magic) - 1);
+        auto put32 = [&f] (uint32_t v) { for (int b = 0; b < 4; ++b) f.push_back ((uint8_t) (v >> (8 * b))); };
+        auto item = [&] (uint32_t tag, uint32_t n) { put32 (tag); put32 (n); };
+        auto intItem = [&] (uint32_t tag, int v) { item (tag, 8); put32 ((uint32_t) v); };
+        std::vector<TciSample> src;
+        const double lvl[] = { 0.1, 0.12, 0.4, 0.45, 1.05, 1.1 };
+        for (int s = 0; s < 6; ++s)
+        {
+            TciSample t; t.channels = 2;
+            t.data.assign (2, std::vector<int32_t> (20000));
+            for (int c = 0; c < 2; ++c)
+                for (int i = 0; i < 20000; ++i)
+                    t.data[(size_t) c][(size_t) i] = (int32_t) (lvl[s] * 8388607.0 * std::sin (i * 0.05 + c) * std::exp (-i / 3000.0));
+            t.data[1].back() = 0;
+            src.push_back (t);
+        }
+        item (1, 8); put32 (4); intItem (0x15, 0); item (2, 0); intItem (0x14, 44100); intItem (4, 6);
+        for (auto& s : src) { const auto blob = encodeTciSample (s); item (5, (uint32_t) blob.size()); f.insert (f.end(), blob.begin(), blob.end()); }
+        item (6, 0); item (7, 0);
+        const int lo[] = { 0, 40, 90 };
+        for (int l = 0; l < 3; ++l) { item (0x0b, 0); intItem (0x0c, lo[l]); intItem (0x0f, 2 * l); intItem (0x0f, 2 * l + 1); item (0x12, 0); }
+        item (0x13, 0); item (3, 0);
+        const auto tci = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("Kick 7 - Room.tci");
+        tci.replaceWithData (f.data(), f.size());
+
+        std::unique_ptr<ThrumaProcessor> pt (dynamic_cast<ThrumaProcessor*> (createPluginFilter()));
+        auto& km = pt->getKitManager();
+        // several files at once: the TCI goes onto the drum its name says (Kick)
+        juce::StringArray errs;
+        const int n = km.loadTdeFiles ({ tci }, errs);
+        const auto slot = km.getSlot ((int) Instrument::Kick);
+        bool ok = n == 1 && slot.layers.size() == 3;
+        for (auto& l : slot.layers) ok = ok && l.files.size() == 2;
+        check (ok, "TCI: loads onto the Kick (by its name) with 3 velocity layers x 2 round robins " + errs.joinIntoString ("; "));
+        bool ranges = ok && slot.layers[0].velLo < 0.001f && slot.layers[2].velHi > 0.999f
+                      && std::abs (slot.layers[1].velLo - 39.5f / 127.0f) < 1.0e-4f && std::abs (slot.layers[2].velLo - 89.5f / 127.0f) < 1.0e-4f
+                      && std::abs (slot.layers[0].velHi - slot.layers[1].velLo) < 1.0e-6f;
+        check (ranges, "TCI: velocity layers keep Trigger's ranges (0-39, 40-89, 90-127)");
+        // the unpacked samples are exactly the TCI's (24-bit, or 32-bit float past full scale)
+        float maxErr = 1.0f;
+        if (ok)
+        {
+            maxErr = 0.0f;
+            for (int l = 0; l < 3; ++l)
+                for (int r = 0; r < 2; ++r)
+                {
+                    std::unique_ptr<juce::AudioFormatReader> rd (km.getFormatManager().createReaderFor (slot.layers[(size_t) l].files[r]));
+                    juce::AudioBuffer<float> b (2, (int) rd->lengthInSamples);
+                    rd->read (&b, 0, (int) rd->lengthInSamples, 0, true, true);
+                    const auto& s = src[(size_t) (2 * l + r)];
+                    if (b.getNumSamples() != s.frames()) { maxErr = 1.0f; continue; }
+                    for (int c = 0; c < 2; ++c)
+                        for (int i = 0; i < b.getNumSamples(); ++i)
+                            maxErr = std::max (maxErr, std::abs (b.getSample (c, i) - (float) s.data[(size_t) c][(size_t) i] / 8388608.0f));
+                }
+        }
+        check (maxErr < 1.0e-6f, "TCI: samples unpacked bit-exact (max error " + juce::String (maxErr, 9) + ")");
+        // and it can be saved as a TDE and loaded back
+        const auto tde = tci.withFileExtension ("tde");
+        juce::String e1, e2;
+        const bool sv = km.saveSlotTde ((int) Instrument::Kick, tde, e1);
+        const bool ld = km.loadSlotTde ((int) Instrument::Snare, tde, e2);
+        check (sv && ld && km.getSlot ((int) Instrument::Snare).layers.size() == 3, "TCI -> saved as TDE -> loaded again " + e1 + e2);
+        // a second load of the same TCI reuses the unpacked folder
+        const auto firstFile = slot.layers[0].files[0];
+        juce::String e3;
+        km.loadSlotTde ((int) Instrument::Tom1, tci, e3);
+        check (km.getSlot ((int) Instrument::Tom1).layers.size() == 3 && km.getSlot ((int) Instrument::Tom1).layers[0].files[0] == firstFile,
+               "TCI: loading it again reuses the unpacked samples " + e3);
+        // a damaged file is refused with a message
+        const auto bad = tci.getSiblingFile ("broken.tci");
+        bad.replaceWithData (f.data(), 0x40 + 100);
+        juce::String e4;
+        const bool refused = ! km.loadSlotTde ((int) Instrument::Tom2, bad, e4);
+        check (refused && e4.isNotEmpty(), "TCI: a damaged file is refused: " + e4);
+        firstFile.getParentDirectory().deleteRecursively();
+        bad.deleteFile(); tde.deleteFile(); tci.deleteFile();
+
+        // real Trigger files, when given (THRUMA_TCI = a folder of .tci files; not part of the repository)
+        if (auto dir = juce::SystemStats::getEnvironmentVariable ("THRUMA_TCI", {}); dir.isNotEmpty())
+            for (const auto& entry : juce::RangedDirectoryIterator (juce::File (dir), false, "*.tci"))
+            {
+                juce::String e5;
+                const auto t0 = juce::Time::getMillisecondCounterHiRes();
+                const bool good = km.loadSlotTde ((int) Instrument::Kick, entry.getFile(), e5);
+                const auto sm = km.getSlot ((int) Instrument::Kick);
+                int nf = 0; for (auto& l : sm.layers) nf += l.files.size();
+                check (good, "real TCI " + entry.getFile().getFileName() + ": " + juce::String ((int) sm.layers.size()) + " layers, " + juce::String (nf)
+                                 + " samples, " + juce::String ((juce::Time::getMillisecondCounterHiRes() - t0) / 1000.0, 1) + " s " + e5);
+            }
     }
 
     // ---- 4) instrument with the main input switched off (Studio One): both channels, sidechain as the drum ----

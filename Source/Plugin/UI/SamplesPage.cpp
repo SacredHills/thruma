@@ -279,7 +279,7 @@ SamplesPage::SamplesPage (ThrumaProcessor& p) : proc (p)
     addAndMakeVisible (autoVelBtn);
     addAndMakeVisible (clearInstBtn);
     saveTdeBtn.setTooltip ("Save this drum - all its samples, velocity layers and round robin - as one .tde file.");
-    loadTdeBtn.setTooltip ("Load a .tde file onto this drum (you can also drop one here).");
+    loadTdeBtn.setTooltip ("Load a .tde (or a Slate Trigger .tci) onto this drum - you can also drop one here.");
     saveTdeBtn.onClick = [this]
     {
         const int slot = selectedInstrument;
@@ -300,7 +300,7 @@ SamplesPage::SamplesPage (ThrumaProcessor& p) : proc (p)
     {
         const int slot = selectedInstrument;
         juce::Component::SafePointer<SamplesPage> safe (this);
-        chooser = std::make_unique<juce::FileChooser> ("Load TDE for " + proc.getKitManager().getSlotName (slot), KitManager::getTdeLibraryFolder().getParentDirectory(), "*.tde");
+        chooser = std::make_unique<juce::FileChooser> ("Load TDE or TCI for " + proc.getKitManager().getSlotName (slot), KitManager::getTdeLibraryFolder().getParentDirectory(), KitManager::drumFilePattern());
         chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [safe, slot] (const juce::FileChooser& fc)
         {
             if (safe != nullptr && fc.getResult() != juce::File()) safe->loadTde (slot, fc.getResult());
@@ -310,7 +310,7 @@ SamplesPage::SamplesPage (ThrumaProcessor& p) : proc (p)
     addAndMakeVisible (loadTdeBtn);
 
     saveAllTdeBtn.setTooltip ("Save every drum and pad as its own .tde file, all into one folder.");
-    loadTdesBtn.setTooltip ("Load several .tde files at once - each goes onto the drum it was saved from; pads go onto new pads.");
+    loadTdesBtn.setTooltip ("Load several .tde / .tci files at once - each goes onto the drum it was saved from (a .tci by its name: Kick, Snare...); others go onto new pads.");
     saveAllTdeBtn.onClick = [this]
     {
         auto& km = proc.getKitManager();
@@ -334,7 +334,7 @@ SamplesPage::SamplesPage (ThrumaProcessor& p) : proc (p)
     loadTdesBtn.onClick = [this]
     {
         juce::Component::SafePointer<SamplesPage> safe (this);
-        chooser = std::make_unique<juce::FileChooser> ("Load TDE files", KitManager::getTdeLibraryFolder().getParentDirectory(), "*.tde");
+        chooser = std::make_unique<juce::FileChooser> ("Load TDE / TCI files", KitManager::getTdeLibraryFolder().getParentDirectory(), KitManager::drumFilePattern());
         chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::canSelectMultipleItems,
                               [safe] (const juce::FileChooser& fc)
         {
@@ -554,7 +554,7 @@ void SamplesPage::addFiles (const juce::Array<juce::File>& files)
 void SamplesPage::filesDropped (const juce::StringArray& files, int, int)
 {
     juce::Array<juce::File> fs, tdes;
-    for (auto& f : files) if (KitManager::isTdeFile (juce::File (f))) tdes.add (juce::File (f));
+    for (auto& f : files) if (KitManager::isDrumFile (juce::File (f))) tdes.add (juce::File (f));
     if (tdes.size() > 1) { loadTdes (tdes); return; }   // several TDEs: each onto its own drum
     for (auto& f : files)
     {
@@ -565,7 +565,7 @@ void SamplesPage::filesDropped (const juce::StringArray& files, int, int)
             proc.runKitJob ([file] (KitManager& km) { km.importFolder (file); }, [safe] { if (safe != nullptr) safe->refreshNow(); });
             continue;
         }
-        if (KitManager::isTdeFile (file)) { loadTde (selectedInstrument, file); return; }
+        if (KitManager::isDrumFile (file)) { loadTde (selectedInstrument, file); return; }
         if (KitManager::isAudioFile (file)) fs.add (file);
     }
     if (! fs.isEmpty()) addFiles (fs);
@@ -627,7 +627,7 @@ void SamplesPage::loadTdes (const juce::Array<juce::File>& files)
     proc.runKitJob ([files, errors, n] (KitManager& km) { *n = km.loadTdeFiles (files, *errors); }, [safe, errors, n]
     {
         if (safe == nullptr) return;
-        safe->hint.setText ("Loaded " + juce::String (*n) + " TDE files" + (errors->isEmpty() ? juce::String() : " (" + (*errors)[0] + ")"),
+        safe->hint.setText ("Loaded " + juce::String (*n) + " files" + (errors->isEmpty() ? juce::String() : " (" + (*errors)[0] + ")"),
                             juce::dontSendNotification);
         safe->refreshNow();
     });

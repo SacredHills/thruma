@@ -1,4 +1,5 @@
 #include "KitManager.h"
+#include "TciReader.h"
 
 namespace thruma
 {
@@ -516,11 +517,28 @@ int KitManager::loadTdeFiles (const juce::Array<juce::File>& files, juce::String
     int nextPad = kNumInstruments + getNumUsedPads();
     for (auto& f : files)
     {
-        juce::ZipFile zip (f);
-        juce::String json; juce::var v;
-        if (! readTdeHeader (zip, json, v)) { errors.add (f.getFileName() + " is not a TDE file."); continue; }
+        juce::String drum;
+        int count = 0;
+        if (isTciFile (f))
+        {
+            // no drum stored in a TCI: go by its name ("Kick 1 - Mixed.tci" -> Kick)
+            juce::MemoryBlock head;
+            juce::FileInputStream in (f);
+            if (in.openedOk()) in.readIntoMemoryBlock (head, 1024);
+            count = thruma::peekTciSampleCount ((const uint8_t*) head.getData(), head.getSize());
+            if (count < 0) { errors.add (f.getFileName() + " is not a Trigger (.tci) file."); continue; }
+            const auto guess = thruma::guessInstrumentFromName (f.getFileNameWithoutExtension().toStdString());
+            if (guess != thruma::Instrument::Count) drum = getInstrumentName (guess);
+        }
+        else
+        {
+            juce::ZipFile zip (f);
+            juce::String json; juce::var v;
+            if (! readTdeHeader (zip, json, v)) { errors.add (f.getFileName() + " is not a TDE file."); continue; }
+            drum = v.getProperty ("drum", "").toString();
+            count = countTdeSamples (v);
+        }
         int slot = -1;
-        const auto drum = v.getProperty ("drum", "").toString();
         for (int i = 0; i < kNumInstruments; ++i)
             if (drum.equalsIgnoreCase (getInstrumentName ((Instrument) i)) && ! taken[(size_t) i]) slot = i;
         if (slot < 0)
@@ -529,7 +547,7 @@ int KitManager::loadTdeFiles (const juce::Array<juce::File>& files, juce::String
             slot = nextPad++;
         }
         taken[(size_t) slot] = true;
-        total += countTdeSamples (v);
+        total += count;
         items.push_back ({ f, slot });
     }
     if (getProgressPhase() != LoadPhase::None) setProgressTotal (total);
@@ -545,6 +563,7 @@ int KitManager::loadTdeFiles (const juce::Array<juce::File>& files, juce::String
 
 bool KitManager::loadSlotTde (int slot, const juce::File& tde, juce::String& error, bool setProgress)
 {
+    if (isTciFile (tde)) return loadSlotTci (slot, tde, error, setProgress);
     juce::ZipFile zip (tde);
     juce::String json; juce::var v;
     if (! readTdeHeader (zip, json, v)) { error = tde.getFileName() + " is not a TDE file."; return false; }
@@ -584,6 +603,132 @@ bool KitManager::loadSlotTde (int slot, const juce::File& tde, juce::String& err
     s.layers = layers;   // exactly the saved velocity ranges
     s.rrMode = v.getProperty ("roundRobin", "cycle").toString() == "random" ? RoundRobinMode::Random : RoundRobinMode::Cycle;
     if (isPadSlot (slot) && s.name.isEmpty()) s.name = v.getProperty ("name", tde.getFileNameWithoutExtension()).toString();
+    return true;
+}
+
+juce::File KitManager::getTciLibraryFolder()
+{
+    return juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("Thruma").getChildFile ("TCI");
+}
+
+namespace
+{
+    // One TCI sample as a WAV: 24-bit when it fits (bit-exact), else 32-bit float (some TCIs go past full scale).
+    bool writeTciWav (const thruma::TciSample& s, double rate, const juce::File& f)
+    {
+        int32_t peak = 0;
+        for (auto& c : s.data) for (auto v : c) peak = std::max (peak, v < 0 ? -v : v);
+        const bool asFloat = peak > (1 << 23) - 1;
+        const int n = s.frames(), nch = s.channels;
+        std::unique_ptr<juce::OutputStream> os = std::make_unique<juce::FileOutputStream> (f);
+        if (! static_cast<juce::FileOutputStream*> (os.get())->openedOk()) return false;
+        juce::WavAudioFormat wav;
+        auto writer = wav.createWriterFor (os, juce::AudioFormatWriterOptions{}
+                                                   .withSampleRate (rate)
+                                                   .withNumChannels (nch)
+                                                   .withBitsPerSample (asFloat ? 32 : 24)
+                                                   .withSampleFormat (asFloat ? juce::AudioFormatWriterOptions::SampleFormat::floatingPoint
+                                                                              : juce::AudioFormatWriterOptions::SampleFormat::automatic));
+        if (writer == nullptr) return false;
+        if (asFloat)
+        {
+            juce::AudioBuffer<float> buf (nch, n);
+            for (int c = 0; c < nch; ++c)
+                for (int i = 0; i < n; ++i) buf.setSample (c, i, (float) s.data[(size_t) c][(size_t) i] / 8388608.0f);
+            return writer->writeFromAudioSampleBuffer (buf, 0, n);
+        }
+        // integer writers take left-justified 32-bit samples
+        std::vector<std::vector<int>> shifted ((size_t) nch, std::vector<int> ((size_t) n));
+        std::vector<const int*> ptrs ((size_t) nch + 1, nullptr);
+        for (int c = 0; c < nch; ++c)
+        {
+            for (int i = 0; i < n; ++i) shifted[(size_t) c][(size_t) i] = (int) ((uint32_t) s.data[(size_t) c][(size_t) i] << 8);
+            ptrs[(size_t) c] = shifted[(size_t) c].data();
+        }
+        return writer->write (ptrs.data(), n);
+    }
+}
+
+bool KitManager::loadSlotTci (int slot, const juce::File& tci, juce::String& error, bool setProgress)
+{
+    juce::MemoryBlock data;
+    if (! tci.loadFileAsData (data)) { error = "Could not read " + tci.getFileName(); return false; }
+    const auto* bytes = (const uint8_t*) data.getData();
+    if (setProgress && getProgressPhase() != LoadPhase::None)
+        setProgressTotal (juce::jmax (1, thruma::peekTciSampleCount (bytes, data.getSize())));
+
+    // unpack once into the library (same file again: reuse it)
+    uint64_t hash = 1469598103934665603ull;   // FNV-1a of the whole file: same content -> same unpacked folder
+    for (size_t i = 0; i < data.getSize(); ++i) hash = (hash ^ bytes[i]) * 1099511628211ull;
+    const auto id = juce::String::toHexString ((juce::int64) hash).substring (0, 12);
+    const auto base = juce::File::createLegalFileName (tci.getFileNameWithoutExtension());
+    const auto folder = getTciLibraryFolder().getChildFile (base + "_" + id);
+    const auto index = folder.getChildFile ("thruma-tci.json");
+
+    std::vector<LayerModel> layers;
+    juce::Array<juce::File> all;
+    if (auto v = juce::JSON::parse (index); index.existsAsFile() && v.getArray() != nullptr)
+    {
+        for (auto& lv : *v.getArray())
+        {
+            LayerModel lm;
+            lm.velLo = (float) (double) lv.getProperty ("velLo", 0.0);
+            lm.velHi = (float) (double) lv.getProperty ("velHi", 1.0);
+            if (auto* fs = lv.getProperty ("files", {}).getArray())
+                for (auto& fv : *fs)
+                    if (const auto f = folder.getChildFile (fv.toString()); f.existsAsFile()) { lm.files.add (f); all.add (f); }
+            if (! lm.files.isEmpty()) layers.push_back (lm);
+        }
+    }
+    if (layers.empty())
+    {
+        thruma::TciInstrument inst;
+        std::string e;
+        if (! thruma::readTci (bytes, data.getSize(), inst, e)) { error = tci.getFileName() + ": " + juce::String (e); return false; }
+        data.reset();
+        const auto& art = inst.articulations.front();
+        folder.deleteRecursively();
+        if (! folder.createDirectory()) { error = "Could not create " + folder.getFullPathName(); return false; }
+        juce::Array<juce::var> saved;
+        const int nl = (int) art.layers.size();
+        for (int l = 0; l < nl; ++l)
+        {
+            const auto& L = art.layers[(size_t) l];
+            LayerModel lm;
+            // TCI layers start at a MIDI velocity; each runs up to where the next one starts
+            lm.velLo = l == 0 ? 0.0f : ((float) L.velLo - 0.5f) / 127.0f;
+            lm.velHi = l == nl - 1 ? 1.0f : ((float) art.layers[(size_t) l + 1].velLo - 0.5f) / 127.0f;
+            juce::Array<juce::var> names;
+            for (size_t r = 0; r < L.samples.size(); ++r)
+            {
+                const auto name = base + "_v" + juce::String (l + 1).paddedLeft ('0', 2) + "_rr" + juce::String ((int) r + 1).paddedLeft ('0', 2) + ".wav";
+                const auto f = folder.getChildFile (name);
+                if (! writeTciWav (inst.samples[(size_t) L.samples[r]], inst.sampleRate, f))
+                {
+                    error = "Could not write " + f.getFullPathName();
+                    return false;
+                }
+                lm.files.add (f); all.add (f); names.add (name);
+            }
+            auto* lo = new juce::DynamicObject();
+            lo->setProperty ("velLo", lm.velLo);
+            lo->setProperty ("velHi", lm.velHi);
+            lo->setProperty ("files", names);
+            saved.add (juce::var (lo));
+            layers.push_back (lm);
+        }
+        index.replaceWithText (juce::JSON::toString (juce::var (saved), false));   // written last: marks a complete unpack
+    }
+    if (layers.empty()) { error = tci.getFileName() + " has no samples."; return false; }
+    if (setProgress && getProgressPhase() != LoadPhase::None) setProgressTotal (all.size());
+    for (auto& f : all) loadSample (f);   // decode now (counts on the loading bar), outside the lock
+
+    std::lock_guard<std::recursive_mutex> l (mutex);
+    givePadANote (slot);
+    auto& s = slots[(size_t) slot];
+    s.layers = layers;
+    s.rrMode = RoundRobinMode::Cycle;
+    if (isPadSlot (slot) && s.name.isEmpty()) s.name = tci.getFileNameWithoutExtension();
     return true;
 }
 

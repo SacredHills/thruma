@@ -86,17 +86,28 @@ public:
 
     // --- TDE: one drum (all its velocity layers and round-robin samples) in one file ---
     static bool isTdeFile (const juce::File& f) { return f.hasFileExtension ("tde"); }
+    /** Slate Trigger instrument (.tci): loads like a TDE (velocity layers + round robins). */
+    static bool isTciFile (const juce::File& f) { return f.hasFileExtension ("tci"); }
+    /** A one-drum file Thruma can load onto a drum: .tde or .tci. */
+    static bool isDrumFile (const juce::File& f) { return isTdeFile (f) || isTciFile (f); }
+    /** File-chooser pattern for those. */
+    static juce::String drumFilePattern() { return "*.tde;*.tci"; }
+    /** Folder where loaded .tci files are unpacked to WAV (Documents/Thruma/TCI). */
+    static juce::File getTciLibraryFolder();
     /** Folder where loaded .tde files are unpacked (Documents/Thruma/TDE). */
     static juce::File getTdeLibraryFolder();
     /** Save a drum / pad: its sample files (copied as they are), velocity ranges and round-robin mode. */
     bool saveSlotTde (int slot, const juce::File& dest, juce::String& error);
     /** Save any set of layers (e.g. samples cut on the CREATE page) as a TDE; drum = instrument name or "Pad". */
     bool saveModelTde (const SlotModel& m, const juce::String& drum, const juce::String& name, const juce::File& dest, juce::String& error);
-    /** Load a .tde onto a drum / pad (keeps its MIDI note and mixer settings). */
+    /** Load a .tde (or .tci) onto a drum / pad (keeps its MIDI note and mixer settings). */
     bool loadSlotTde (int slot, const juce::File& tde, juce::String& error, bool setProgress = true);
+    /** Load a Slate Trigger .tci onto a drum / pad: its samples are unpacked to WAV once (Documents/Thruma/TCI),
+        with its velocity layers and round robins. Files with several articulations use the first. */
+    bool loadSlotTci (int slot, const juce::File& tci, juce::String& error, bool setProgress = true);
     /** Save every drum and pad that has samples into a folder, one "<kit> - <drum>.tde" each. Returns how many were saved. */
     int saveAllTde (const juce::File& folder, juce::StringArray& errors);
-    /** Load several .tde files at once: each goes onto the drum it was saved from (Snare -> Snare);
+    /** Load several .tde / .tci files at once: each goes onto the drum it was saved from (Snare -> Snare; a TCI by its name);
         pads, and a second file for the same drum, go onto new pads. Returns how many were loaded. */
     int loadTdeFiles (const juce::Array<juce::File>& files, juce::StringArray& errors);
 

@@ -203,3 +203,86 @@ TEST_CASE ("Debleed model: remapping between sample rates keeps values per frequ
     CHECK_NEAR (r.decayTau[(size_t) k96], m.decayTau[(size_t) k48], 0.01);
     CHECK_NEAR (r.bleedFloor[10], 2.0, 1e-3);   // noise power per bin scales with N
 }
+
+#include "TciReader.h"
+
+TEST_CASE ("TCI: Trigger instruments decode exactly (samples, velocity layers, round robins)")
+{
+    // build a small TCI the way Trigger lays it out: 3 samples, 2 layers
+    std::vector<uint8_t> f (0x40, 0);
+    const char magic[] = "TRIGGER COMPRESSED INSTRUMENT";
+    std::memcpy (f.data(), magic, sizeof (magic) - 1);
+    auto put32 = [&f] (uint32_t v) { for (int b = 0; b < 4; ++b) f.push_back ((uint8_t) (v >> (8 * b))); };
+    auto item = [&] (uint32_t tag, uint32_t n) { put32 (tag); put32 (n); };
+    auto intItem = [&] (uint32_t tag, int v) { item (tag, 8); put32 ((uint32_t) v); };
+
+    std::vector<TciSample> src;
+    uint32_t rng = 1;
+    auto rnd = [&rng] { rng = rng * 1664525u + 1013904223u; return (int32_t) (rng >> 8) - (1 << 23); };
+    for (int s = 0; s < 3; ++s)
+    {
+        TciSample t;
+        t.channels = s == 1 ? 1 : 2;
+        const int frames = 1000 + 377 * s;   // not a multiple of the 201-value blocks
+        t.data.assign ((size_t) t.channels, std::vector<int32_t> ((size_t) frames));
+        for (int c = 0; c < t.channels; ++c)
+            for (int i = 0; i < frames; ++i)
+            {
+                // a decaying hit: big values first (some past 24-bit full scale), tiny ones at the end, both signs
+                const double env = std::exp (-i / 150.0) * (s == 2 ? 1.1 : 0.5);
+                t.data[(size_t) c][(size_t) i] = (int32_t) (env * rnd()) + (i % 7) - 3;
+            }
+        t.data.back().back() = 0;   // the format doesn't store the very last value (it is 0)
+        src.push_back (t);
+    }
+
+    item (0x01, 8); put32 (4);
+    intItem (0x15, 0);
+    item (0x02, 0);
+    intItem (0x14, 48000);
+    intItem (0x04, 3);
+    for (auto& s : src)
+    {
+        const auto blob = encodeTciSample (s);
+        item (0x05, (uint32_t) blob.size());
+        f.insert (f.end(), blob.begin(), blob.end());
+    }
+    item (0x06, 0); item (0x07, 0);
+    const std::string name = "Articulation Name";
+    item (0x08, (uint32_t) name.size()); f.insert (f.end(), name.begin(), name.end());
+    // layers written loudest first, to check they get sorted
+    item (0x0b, 0); intItem (0x0c, 64); item (0x0d, 4); put32 (0x3f69d3a7); intItem (0x0f, 2); item (0x12, 0);
+    item (0x0b, 0); intItem (0x0c, 0); intItem (0x0f, 0); intItem (0x0f, 1); intItem (0x0f, 7); item (0x12, 0);
+    item (0x13, 0); item (0x03, 0);
+
+    TciInstrument inst;
+    std::string err;
+    CHECK (isTciData (f.data(), f.size()));
+    CHECK_MSG (readTci (f.data(), f.size(), inst, err), err);
+    CHECK (inst.version == 4);
+    CHECK (inst.sampleRate == 48000.0);
+    CHECK (inst.samples.size() == 3);
+    bool same = inst.samples.size() == 3;
+    for (size_t s = 0; same && s < 3; ++s)
+        same = inst.samples[s].channels == src[s].channels && inst.samples[s].data == src[s].data;
+    CHECK_MSG (same, "decoded samples differ from the originals");
+    CHECK (inst.articulations.size() == 1);
+    if (inst.articulations.size() == 1)
+    {
+        auto& a = inst.articulations[0];
+        CHECK (a.name == name);
+        CHECK (a.layers.size() == 2);
+        if (a.layers.size() == 2)
+        {
+            CHECK (a.layers[0].velLo == 0 && a.layers[1].velLo == 64);
+            CHECK (a.layers[0].samples == std::vector<int> ({ 0, 1 }));   // the missing sample 7 is dropped
+            CHECK (a.layers[1].samples == std::vector<int> ({ 2 }));
+        }
+    }
+
+    // damaged files fail cleanly
+    auto cut = f; cut.resize (0x40 + 60);
+    CHECK (! readTci (cut.data(), cut.size(), inst, err));
+    std::vector<uint8_t> junk (500, 7);
+    CHECK (! readTci (junk.data(), junk.size(), inst, err));
+}

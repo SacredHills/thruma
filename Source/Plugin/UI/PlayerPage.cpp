@@ -365,7 +365,7 @@ juce::PopupMenu PlayerPage::buildMenu (int slot, std::vector<juce::File>& fileId
     menu.addItem (1, "Load samples...");
     menu.addItem (2, "Add samples...", ! m.isEmpty());
     menu.addItem (3, "Load folder...");
-    menu.addItem (8, "Load TDE...");
+    menu.addItem (8, "Load TDE / TCI...");
     menu.addItem (9, "Save as TDE...", ! m.isEmpty());
     menu.addSeparator();
     {
@@ -473,7 +473,7 @@ void PlayerPage::chooseTde (int slot, bool save)
         });
         return;
     }
-    chooser = std::make_unique<juce::FileChooser> ("Load TDE for " + km.getSlotName (slot), base, "*.tde");
+    chooser = std::make_unique<juce::FileChooser> ("Load TDE or TCI for " + km.getSlotName (slot), base, KitManager::drumFilePattern());
     chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [safe, slot] (const juce::FileChooser& fc)
     {
         if (safe != nullptr && fc.getResult() != juce::File()) safe->loadTde (slot, fc.getResult());
@@ -579,7 +579,7 @@ void PlayerPage::filesDropped (const juce::StringArray& paths, int x, int y)
     dropSlot = -1;
     const int slot = slotAt ({ (float) x, (float) y });
     juce::Array<juce::File> files, tdes;
-    for (auto& path : paths) if (KitManager::isTdeFile (juce::File (path))) tdes.add (juce::File (path));
+    for (auto& path : paths) if (KitManager::isDrumFile (juce::File (path))) tdes.add (juce::File (path));
     if (tdes.size() > 1 || (tdes.size() == 1 && slot < 0))
     {
         // several TDEs (or one dropped off the drums): each goes onto the drum it was saved from
@@ -601,7 +601,7 @@ void PlayerPage::filesDropped (const juce::StringArray& paths, int x, int y)
             }
             for (const auto& entry : juce::RangedDirectoryIterator (f, true, "*.wav;*.wave;*.aif;*.aiff;*.flac")) files.add (entry.getFile());
         }
-        else if (KitManager::isTdeFile (f) && slot >= 0) { loadTde (slot, f); return; }
+        else if (KitManager::isDrumFile (f) && slot >= 0) { loadTde (slot, f); return; }
         else if (KitManager::isAudioFile (f)) files.add (f);
     }
     if (slot >= 0) assign (slot, files, false);

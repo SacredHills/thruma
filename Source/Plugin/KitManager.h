@@ -30,6 +30,7 @@ public:
         float volumeDb = 0.0f, pan = 0.0f;
         bool mute = false;
         int output = -1;            // -1 = same output as the drum, else 0 = main, k = extra output k
+        int group = 0;              // mixer group id (0 = none)
         bool isEmpty() const { for (auto& l : layers) if (! l.files.isEmpty()) return false; return true; }
     };
 
@@ -53,6 +54,7 @@ public:
         float pan = 0.0f;           // -1 .. +1
         bool mute = false, solo = false;
         int output = 0;             // 0 = main, k = extra output k ("Out k+1")
+        int group = 0;              // mixer group id (0 = none)
         bool isEmpty() const { for (auto& l : layers) if (! l.files.isEmpty()) return false; return true; }
     };
 
@@ -83,6 +85,31 @@ public:
     void removeLayer (int instrument, int layer, int mic = 0);
     void removeFile (int instrument, int layer, int fileIndex, int mic = 0);
     void autoDistributeVelocities (int instrument, int mic = 0);
+
+    // --- mixer groups: strips in a group move together (volume / pan by the same amount, mute / solo alike) ---
+    struct MixGroup
+    {
+        int id = 0;                 // > 0, never reused while the group exists
+        juce::String name;
+        juce::uint32 colour = 0;    // ARGB
+        bool on = true;             // off = the strips keep their group but move on their own
+    };
+    static constexpr int kMaxGroups = 16;
+    std::vector<MixGroup> getGroups() const;
+    /** Returns the new group's id, or 0 when there are kMaxGroups already. */
+    int addGroup (const juce::String& name);
+    void renameGroup (int id, const juce::String& name);
+    void setGroupOn (int id, bool on);
+    /** Deletes the group; its strips become ungrouped. */
+    void removeGroup (int id);
+    /** Toms + Cymbals (new kits and projects saved before groups existed). */
+    void setDefaultGroups();
+    /** A strip: slot + mic (0 = the drum / pad's own strip, k = its extra mic k). */
+    int getStripGroup (int slot, int mic) const;
+    void setStripGroup (int slot, int mic, int groupId);
+    /** Set a strip's volume / pan / mute / solo. linked: when its group is on, the group's other strips move by the
+        same amount (volume in dB, pan) and take the same mute / solo. Returns true if other strips changed. */
+    bool setStripMix (int slot, int mic, float volumeDb, float pan, bool mute, bool solo, bool linked);
 
     // --- mics (room, overheads, ...) ---
     /** Add an empty extra mic; returns its number (1..) or -1 when the drum has kMaxMics already. */
@@ -197,6 +224,8 @@ private:
     void releaseTciCache() { std::lock_guard<std::mutex> l (tciMutex); tciCache.reset(); }
     static juce::Time sampleTime (const juce::File& f);
     juce::String kitName { "Untitled Kit" };
+    std::vector<MixGroup> groups;
+    int nextGroupId = 1;
     std::map<juce::String, std::pair<juce::Time, SamplePtr>> cache;   // path -> (mtime, sample)
     std::map<juce::String, SamplePtr> playCache;                       // path|rate -> resampled sample
     std::atomic<int> progressDone { 0 }, progressTotal { 0 }, progressPhase { 0 };

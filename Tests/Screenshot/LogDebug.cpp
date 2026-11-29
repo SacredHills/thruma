@@ -742,6 +742,58 @@ int main()
         dir.deleteRecursively();
     }
 
+    // ---- 3i) mixer groups: default Toms / Cymbals, strips move together, Alt = one strip, saved with the project ----
+    {
+        std::unique_ptr<ThrumaProcessor> pg (dynamic_cast<ThrumaProcessor*> (createPluginFilter()));
+        auto& km = pg->getKitManager();
+        const auto gs = km.getGroups();
+        const int toms = gs.size() >= 1 ? gs[0].id : -1, cym = gs.size() >= 2 ? gs[1].id : -1;
+        check (gs.size() == 2 && gs[0].name == "Toms" && gs[1].name == "Cymbals"
+                   && km.getStripGroup ((int) Instrument::Tom4, 0) == toms && km.getStripGroup ((int) Instrument::Ride, 0) == cym
+                   && km.getStripGroup ((int) Instrument::Crash2, 0) == cym && km.getStripGroup ((int) Instrument::Kick, 0) == 0,
+               "groups: new kits have Toms (Tom 1-4) and Cymbals (hats, crashes, ride, china, splash)");
+        km.setMix ((int) Instrument::Tom3, -3.0f, -0.5f, false, false);
+        const bool moved = km.setStripMix ((int) Instrument::Tom1, 0, -6.0f, 0.3f, false, false, true);
+        const auto t1 = km.getSlot ((int) Instrument::Tom1), t3 = km.getSlot ((int) Instrument::Tom3), sn = km.getSlot ((int) Instrument::Snare);
+        check (moved && std::abs (t1.volumeDb + 6.0f) < 1e-4f && std::abs (t3.volumeDb + 9.0f) < 1e-4f && std::abs (t3.pan + 0.2f) < 1e-4f
+                   && std::abs (sn.volumeDb) < 1e-4f,
+               "groups: Tom 1 down 6 dB and right 30: Tom 3 follows by the same amount (-3 -> -9 dB, L50 -> L20), Snare stays");
+        km.setStripMix ((int) Instrument::Tom2, 0, -6.0f, 0.3f, true, false, true);
+        check (km.getSlot ((int) Instrument::Tom4).mute && km.getSlot ((int) Instrument::Tom1).mute, "groups: muting one tom mutes them all");
+        km.setStripMix ((int) Instrument::Tom2, 0, -20.0f, 0.3f, true, false, false);   // Alt held
+        check (std::abs (km.getSlot ((int) Instrument::Tom2).volumeDb + 20.0f) < 1e-4f && std::abs (km.getSlot ((int) Instrument::Tom4).volumeDb + 6.0f) < 1e-4f,
+               "groups: with Alt only that strip moves");
+        km.setGroupOn (toms, false);
+        km.setStripMix ((int) Instrument::Tom1, 0, 0.0f, 0.3f, true, false, true);
+        check (std::abs (km.getSlot ((int) Instrument::Tom4).volumeDb + 6.0f) < 1e-4f, "groups: a group switched off doesn't link");
+        km.setGroupOn (toms, true);
+        // bottom of the fader: members follow down to -inf and come back by the same amount
+        km.setStripMix ((int) Instrument::Ride, 0, -100.0f, 0.0f, false, false, true);
+        check (km.getSlot ((int) Instrument::Crash).volumeDb <= -99.0f, "groups: pulling one cymbal to -inf takes the group with it");
+        // a mic in a group with drums; the audio thread sees the new levels
+        const int rm = km.addMic ((int) Instrument::Kick, "Room");
+        const int rooms = km.addGroup ("Rooms");
+        km.setStripGroup ((int) Instrument::Kick, rm, rooms);
+        km.setStripGroup ((int) Instrument::Snare, 0, rooms);
+        km.setStripMix ((int) Instrument::Snare, 0, -4.0f, 0.0f, false, false, true);
+        pg->syncMixer();
+        check (std::abs (km.getSlot ((int) Instrument::Kick).mics[0].volumeDb + 4.0f) < 1e-4f
+                   && std::abs (pg->getMixer().slots[(size_t) Instrument::Kick].mics[0].gain.load() - 0.631f) < 0.01f,
+               "groups: a mic strip can be in a group (Kick Room follows the Snare, -4 dB on the audio thread)");
+        // saved with the project; old projects get the defaults; deleting all groups stays deleted
+        KitManager k2; k2.fromVar (km.toVar());
+        const auto g2 = k2.getGroups();
+        check (g2.size() == 3 && g2[2].name == "Rooms" && k2.getStripGroup ((int) Instrument::Kick, 1) == rooms && k2.getStripGroup ((int) Instrument::Tom2, 0) == toms,
+               "groups: saved and restored with the project");
+        auto old = km.toVar();
+        if (auto* o = old.getDynamicObject()) o->removeProperty ("groups");
+        KitManager k3; k3.fromVar (old);
+        check (k3.getGroups().size() == 2 && k3.getStripGroup ((int) Instrument::Tom1, 0) == k3.getGroups()[0].id, "groups: a project from before groups gets Toms + Cymbals");
+        for (auto& g : km.getGroups()) km.removeGroup (g.id);
+        KitManager k4; k4.fromVar (km.toVar());
+        check (k4.getGroups().empty() && k4.getStripGroup ((int) Instrument::Tom1, 0) == 0, "groups: deleting every group is kept (no defaults come back)");
+    }
+
     // ---- 4) instrument with the main input switched off (Studio One): both channels, sidechain as the drum ----
     {
         std::unique_ptr<ThrumaProcessor> p3 (dynamic_cast<ThrumaProcessor*> (createPluginFilter()));

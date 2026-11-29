@@ -34,6 +34,7 @@ Thruma detects the hits on a drum mic and replaces or layers them with your own 
 - **CREATE** page: cut a recording of single hits into samples (one per hit), sorted into velocity layers and round robins, saved as a TDE or loaded straight onto a drum.
 - **MIXER** page: volume, pan, mute and solo for every drum and pad, with meters, typed-in values, and routing to 16 extra stereo outputs (multi-out instrument).
 - **TDE files:** save one drum's samples, velocity layers and round robin as a single `.tde` file (like Drumagog GOG) and load it onto any drum. Samples are stored as lossless FLAC. Save All / Load TDEs handle a whole kit at once. Slate Trigger `.tci` instruments load the same way (layers and round robins kept). Samples are read straight from the file, nothing is unpacked.
+- **Mixer groups:** strips in a group move together (volume, pan, mute, solo; Alt = one strip). Toms and Cymbals are grouped by default.
 - **Mics per drum:** close, overheads, room, sub… each with its own layers, all playing the same hit (same layer and round robin) and each with its own mixer strip and output. A drum's mic files load together.
 
 **Debleed** (spectral processing, not a gate)

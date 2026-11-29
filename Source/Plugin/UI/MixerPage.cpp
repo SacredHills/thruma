@@ -80,6 +80,23 @@ MixerStrip::MixerStrip (ThrumaProcessor& p, int s, int m) : proc (p), slot (s), 
     mute.setTooltip (mic > 0 ? "Mute this mic" : "Mute (the drum and all its mics)");
     solo.setTooltip ("Solo");
     solo.setVisible (mic == 0);   // solo works per drum
+
+    groupBox.setTooltip ("Mixer group: strips in a group move together (volume and pan by the same amount, mute and solo alike).\n"
+                         "Hold Alt (Option) while moving a control to move only this strip.");
+    groupBox.onChange = [this]
+    {
+        const int sel = groupBox.getSelectedId();
+        auto& km = proc.getKitManager();
+        if (sel == 999)   // new group with this strip in it
+        {
+            const int id = km.addGroup ({});
+            if (id > 0) km.setStripGroup (slot, mic, id);
+        }
+        else km.setStripGroup (slot, mic, sel >= 2 && sel - 2 < (int) groupIds.size() ? groupIds[(size_t) sel - 2] : 0);
+        proc.markStateChanged();
+        if (onGroupsChanged) onGroupsChanged();
+    };
+    addAndMakeVisible (groupBox);
     refresh();
 }
 
@@ -112,7 +129,42 @@ void MixerStrip::refresh()
     panValue.setText (pan.getTextFromValue (pan.getValue()), juce::dontSendNotification);
     dbValue.setText (fader.getTextFromValue (fader.getValue()), juce::dontSendNotification);
     refreshOutputs();
+    refreshGroups();
     name.setColour (juce::Label::textColourId, hasSamples ? colours::text : colours::textDim);
+    repaint();
+}
+
+void MixerStrip::refreshMix()
+{
+    const auto m = proc.getKitManager().getSlot (slot);
+    const bool isMic = mic > 0 && mic <= (int) m.mics.size();
+    const float vol = isMic ? m.mics[(size_t) mic - 1].volumeDb : m.volumeDb, pn = isMic ? m.mics[(size_t) mic - 1].pan : m.pan;
+    pan.setValue (pn * 100.0f, juce::dontSendNotification);
+    fader.setValue (vol <= -59.9f ? -60.0 : vol, juce::dontSendNotification);
+    mute.setToggleState (isMic ? m.mics[(size_t) mic - 1].mute : m.mute, juce::dontSendNotification);
+    if (! isMic) solo.setToggleState (m.solo, juce::dontSendNotification);
+    panValue.setText (pan.getTextFromValue (pan.getValue()), juce::dontSendNotification);
+    dbValue.setText (fader.getTextFromValue (fader.getValue()), juce::dontSendNotification);
+    repaint();
+}
+
+void MixerStrip::refreshGroups()
+{
+    auto& km = proc.getKitManager();
+    const auto gs = km.getGroups();
+    const int mine = km.getStripGroup (slot, mic);
+    groupBox.clear (juce::dontSendNotification);
+    groupIds.clear();
+    groupBox.addItem ("None", 1);
+    groupColour = {};
+    for (auto& g : gs)
+    {
+        groupIds.push_back (g.id);
+        groupBox.addItem (g.name + (g.on ? "" : " (off)"), (int) groupIds.size() + 1);
+        if (g.id == mine) { groupBox.setSelectedId ((int) groupIds.size() + 1, juce::dontSendNotification); groupColour = juce::Colour (g.colour).withMultipliedAlpha (g.on ? 1.0f : 0.35f); }
+    }
+    if ((int) gs.size() < KitManager::kMaxGroups) { groupBox.addSeparator(); groupBox.addItem ("New group", 999); }
+    if (mine == 0) groupBox.setSelectedId (1, juce::dontSendNotification);
     repaint();
 }
 
@@ -137,8 +189,11 @@ void MixerStrip::refreshOutputs()
 void MixerStrip::push()
 {
     const float db = fader.getValue() <= -59.9 ? -100.0f : (float) fader.getValue();
-    if (mic > 0) proc.getKitManager().setMicMix (slot, mic, db, (float) pan.getValue() / 100.0f, mute.getToggleState());
-    else proc.getKitManager().setMix (slot, db, (float) pan.getValue() / 100.0f, mute.getToggleState(), solo.getToggleState());
+    // grouped: the group's other strips follow, unless Alt is held
+    const bool linked = ! juce::ModifierKeys::currentModifiers.isAltDown();
+    if (proc.getKitManager().setStripMix (slot, mic, db, (float) pan.getValue() / 100.0f, mute.getToggleState(), solo.getToggleState(), linked)
+        && onGroupMoved)
+        onGroupMoved();
     proc.syncMixer();
 }
 
@@ -168,6 +223,8 @@ void MixerStrip::resized()
     }
     r.removeFromTop (6);
     output.setBounds (r.removeFromTop (22));
+    r.removeFromTop (4);
+    groupBox.setBounds (r.removeFromTop (22));
     r.removeFromTop (6);
     dbValue.setBounds (r.removeFromBottom (20).expanded (4, 0));
     fader.setBounds (r.removeFromLeft (r.getWidth() - 14));
@@ -181,6 +238,11 @@ void MixerStrip::paint (juce::Graphics& g)
     g.fillRoundedRectangle (b, 6.0f);
     g.setColour (colours::outline);
     g.drawRoundedRectangle (b, 6.0f, 1.0f);
+    if (! groupColour.isTransparent())   // its group's colour along the top
+    {
+        g.setColour (groupColour);
+        g.fillRoundedRectangle (b.withHeight (4.0f).reduced (6.0f, 0.0f).translated (0.0f, 1.0f), 2.0f);
+    }
 
 
     // meter next to the fader
@@ -216,6 +278,14 @@ MixerPage::MixerPage (ThrumaProcessor& p) : proc (p)
         for (auto* s : strips) s->refresh();
     };
     addAndMakeVisible (resetBtn);
+    groupsLabel.setText ("Groups", juce::dontSendNotification);
+    groupsLabel.setColour (juce::Label::textColourId, colours::textDim);
+    groupsLabel.setTooltip ("Strips in a group move together. Pick a strip's group in its Group box; click a group here to rename it, "
+                            "turn its linking off or delete it. Hold Alt (Option) to move one strip on its own.");
+    addAndMakeVisible (groupsLabel);
+    addGroupBtn.setTooltip ("Make a new group (then pick it in the strips' Group boxes).");
+    addGroupBtn.onClick = [this] { proc.getKitManager().addGroup ({}); proc.markStateChanged(); groupsChanged(); };
+    addAndMakeVisible (addGroupBtn);
     for (int i = 0; i < kNumKitSlots; ++i) seen[(size_t) i] = proc.getHitMonitor().slots[(size_t) i].count.load();
     rebuild();
     startTimerHz (30);
@@ -230,6 +300,63 @@ juce::String MixerPage::currentLayout() const
     return sig;
 }
 
+void MixerPage::rebuildGroupBar()
+{
+    groupBtns.clear();
+    for (auto& g : proc.getKitManager().getGroups())
+    {
+        auto* b = groupBtns.add (new juce::TextButton (g.name));
+        const auto c = juce::Colour (g.colour);
+        b->setColour (juce::TextButton::buttonColourId, c.withAlpha (g.on ? 0.55f : 0.15f));
+        b->setColour (juce::TextButton::textColourOffId, g.on ? colours::text : colours::textDim);
+        b->setTooltip (g.name + (g.on ? " - linked" : " - off (its strips move on their own)") + ". Click for options.");
+        const int id = g.id;
+        b->onClick = [this, id, on = g.on, name = g.name]
+        {
+            juce::PopupMenu m;
+            m.addItem (1, "Linked", true, on);
+            m.addItem (2, "Rename...");
+            m.addSeparator();
+            m.addItem (3, "Delete group");
+            juce::Component::SafePointer<MixerPage> safe (this);
+            m.showMenuAsync (juce::PopupMenu::Options(), [safe, id, on, name] (int r)
+            {
+                if (safe == nullptr || r == 0) return;
+                auto& km = safe->proc.getKitManager();
+                if (r == 1) km.setGroupOn (id, ! on);
+                if (r == 3) km.removeGroup (id);
+                if (r == 2)
+                {
+                    safe->renameWindow = std::make_unique<juce::AlertWindow> ("Rename group", juce::String(), juce::MessageBoxIconType::NoIcon);
+                    safe->renameWindow->addTextEditor ("name", name);
+                    safe->renameWindow->addButton ("OK", 1, juce::KeyPress (juce::KeyPress::returnKey));
+                    safe->renameWindow->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+                    safe->renameWindow->enterModalState (true, juce::ModalCallbackFunction::create ([safe, id] (int res)
+                    {
+                        if (safe == nullptr || safe->renameWindow == nullptr) return;
+                        if (res == 1) safe->proc.getKitManager().renameGroup (id, safe->renameWindow->getTextEditorContents ("name"));
+                        safe->renameWindow.reset();
+                        safe->proc.markStateChanged();
+                        safe->groupsChanged();
+                    }), false);
+                    return;
+                }
+                safe->proc.markStateChanged();
+                safe->groupsChanged();
+            });
+        };
+        addAndMakeVisible (b);
+    }
+    addGroupBtn.setEnabled ((int) groupBtns.size() < KitManager::kMaxGroups);
+    resized();
+}
+
+void MixerPage::groupsChanged()
+{
+    rebuildGroupBar();
+    for (auto* s : strips) s->refreshGroups();
+}
+
 void MixerPage::rebuild()
 {
     shownLayout = currentLayout();
@@ -242,7 +369,12 @@ void MixerPage::rebuild()
         const int nm = (int) proc.getKitManager().getSlot (slot).mics.size();
         for (int m = 1; m <= nm; ++m) holder.addAndMakeVisible (strips.add (new MixerStrip (proc, slot, m)));
     }
-    resized();
+    for (auto* st : strips)
+    {
+        st->onGroupMoved = [this] { proc.syncMixer(); for (auto* o : strips) o->refreshMix(); };
+        st->onGroupsChanged = [this] { groupsChanged(); };
+    }
+    rebuildGroupBar();
 }
 
 void MixerPage::refresh()
@@ -250,6 +382,7 @@ void MixerPage::refresh()
     for (auto* s : strips) s->refreshOutputs();   // the host may have turned outputs on / off
     if (currentLayout() != shownLayout) { rebuild(); return; }
     for (auto* s : strips) s->refresh();
+    rebuildGroupBar();
 }
 
 void MixerPage::resized()
@@ -257,6 +390,16 @@ void MixerPage::resized()
     auto r = getLocalBounds().reduced (12, 8);
     auto top = r.removeFromTop (30);
     resetBtn.setBounds (top.removeFromRight (120));
+    top.removeFromRight (12);
+    groupsLabel.setBounds (top.removeFromLeft (54));
+    for (auto* b : groupBtns)
+    {
+        const int w = juce::jlimit (60, 140, juce::GlyphArrangement::getStringWidthInt (juce::FontOptions (14.0f), b->getButtonText()) + 24);
+        if (top.getWidth() < w + 90) { b->setBounds ({}); continue; }
+        b->setBounds (top.removeFromLeft (w).reduced (0, 2));
+        top.removeFromLeft (6);
+    }
+    addGroupBtn.setBounds (top.removeFromLeft (80).reduced (0, 2));
     r.removeFromTop (6);
     viewport.setBounds (r);
     const int h = juce::jmax (300, r.getHeight() - (strips.size() * (kStripW + kGap) > r.getWidth() ? viewport.getScrollBarThickness() : 0));
@@ -274,10 +417,6 @@ void MixerPage::resized()
 void MixerPage::paint (juce::Graphics& g)
 {
     g.fillAll (colours::background);
-    g.setColour (colours::textDim);
-    g.setFont (juce::FontOptions (12.0f));
-    g.drawText ("Volume, pan, mute and solo per drum, mic and pad (saved with the kit). Double-click a fader or knob to reset it.",
-                getLocalBounds().reduced (14, 8).removeFromTop (30), juce::Justification::centredLeft);
 }
 
 void MixerPage::timerCallback()

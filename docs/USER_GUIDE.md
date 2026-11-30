@@ -146,14 +146,6 @@ A channel strip for every drum and pad: **volume** fader (−inf to +12 dB), **p
 - **Strip order** follows the kit: Crash 2 sits right after Crash.
 - **Drums with mics fold into one strip.** A drum that has mics (In, Room, OH…) shows as **one strip for the whole drum**: its volume, pan, mute, solo and output act on all its mics together. Click **+ N mics** under its name to unfold it: a strip for each mic appears next to it (the main mic too), each with its own volume, pan, mute and output, so you can set the close mic against the room. Click **- N mics** to fold it again. Every drum starts folded; the folded / unfolded state is saved with the project. A mic's pan adds to the drum's, and its output box says **Drum** when it plays wherever the drum plays (or pick Out 3 for all the room mics, say).
 
-### Groups
-
-Strips in a **group** move together: move one fader or pan knob and the others in the group move by the same amount (each keeps its offset), and Mute / Solo switch the whole group. Hold **Alt** (Option on Mac) while moving a control to move only that strip.
-
-- **Default groups:** **Toms** (Tom 1–4) and **Cymbals** (Hi-Hat, Crash, Crash 2, Ride, China, Splash). New kits and projects made before groups existed start with these.
-- **Group box** (under each strip's output box): pick the strip's group, **None**, or **New group** to make one with this strip in it. Drums, pads and mic strips can all be in groups, so a "Rooms" group with every room mic works too. Each group has its own colour, shown along the top of its strips.
-- **The Groups bar** above the strips: **+ Group** makes a new group. Click a group for **Linked** (turn it off to move its strips on their own for a while), **Rename…** or **Delete group**. Groups are saved with the kit and the project; Reset Mixer keeps them.
-
 ### Outputs (multi-out)
 
 Thruma is a multi-output instrument: besides **Main** it has 16 extra stereo outputs, **Out 2 … Out 17**. Pick an output in the box under each strip's Mute/Solo to send that drum or pad there, so you can put kick, snare, toms, overheads etc. on separate DAW mixer channels with their own plugins.

@@ -23,136 +23,6 @@ KitManager::KitManager()
         slots[(size_t) i].midiNote = getProfile ((Instrument) i).defaultMidiNote;
     for (int i = kNumInstruments; i < kNumKitSlots; ++i)
         slots[(size_t) i].midiNote = -1;
-    setDefaultGroups();
-}
-
-namespace
-{
-    const juce::uint32 kGroupColours[] = { 0xff4fa3e0, 0xffe0a64f, 0xff8bd17c, 0xffd46fd6, 0xffe06a6a, 0xff6fd6c8, 0xffc9c36a, 0xff9a8cf0 };
-}
-
-std::vector<KitManager::MixGroup> KitManager::getGroups() const
-{
-    std::lock_guard<std::recursive_mutex> l (mutex);
-    return groups;
-}
-
-int KitManager::addGroup (const juce::String& name)
-{
-    std::lock_guard<std::recursive_mutex> l (mutex);
-    if ((int) groups.size() >= kMaxGroups) return 0;
-    MixGroup g;
-    g.id = nextGroupId++;
-    g.name = name.trim().isNotEmpty() ? name.trim() : "Group " + juce::String ((int) groups.size() + 1);
-    g.colour = kGroupColours[(size_t) (g.id - 1) % std::size (kGroupColours)];
-    groups.push_back (g);
-    return g.id;
-}
-
-void KitManager::renameGroup (int id, const juce::String& name)
-{
-    std::lock_guard<std::recursive_mutex> l (mutex);
-    for (auto& g : groups) if (g.id == id && name.trim().isNotEmpty()) g.name = name.trim();
-}
-
-void KitManager::setGroupOn (int id, bool on)
-{
-    std::lock_guard<std::recursive_mutex> l (mutex);
-    for (auto& g : groups) if (g.id == id) g.on = on;
-}
-
-void KitManager::removeGroup (int id)
-{
-    std::lock_guard<std::recursive_mutex> l (mutex);
-    groups.erase (std::remove_if (groups.begin(), groups.end(), [id] (const MixGroup& g) { return g.id == id; }), groups.end());
-    for (auto& s : slots)
-    {
-        if (s.group == id) s.group = 0;
-        if (s.mainGroup == id) s.mainGroup = 0;
-        for (auto& m : s.mics) if (m.group == id) m.group = 0;
-    }
-}
-
-void KitManager::setDefaultGroups()
-{
-    std::lock_guard<std::recursive_mutex> l (mutex);
-    for (auto& g : std::vector<MixGroup> (groups)) removeGroup (g.id);
-    nextGroupId = 1;
-    const int toms = addGroup ("Toms"), cymbals = addGroup ("Cymbals");
-    for (auto i : { Instrument::Tom1, Instrument::Tom2, Instrument::Tom3, Instrument::Tom4 }) slots[(size_t) i].group = toms;
-    for (auto i : { Instrument::HiHat, Instrument::Crash, Instrument::Crash2, Instrument::Ride, Instrument::China, Instrument::Splash })
-        slots[(size_t) i].group = cymbals;
-}
-
-int KitManager::getStripGroup (int slot, int mic) const
-{
-    std::lock_guard<std::recursive_mutex> l (mutex);
-    if (slot < 0 || slot >= kNumKitSlots) return 0;
-    const auto& s = slots[(size_t) slot];
-    if (mic >= 1 && mic <= (int) s.mics.size()) return s.mics[(size_t) mic - 1].group;
-    if (mic == kMainMicStrip) return s.mainGroup;
-    return mic == 0 ? s.group : 0;
-}
-
-void KitManager::setStripGroup (int slot, int mic, int id)
-{
-    std::lock_guard<std::recursive_mutex> l (mutex);
-    if (slot < 0 || slot >= kNumKitSlots) return;
-    bool known = id == 0;
-    for (auto& g : groups) known = known || g.id == id;
-    if (! known) return;
-    auto& s = slots[(size_t) slot];
-    if (mic >= 1 && mic <= (int) s.mics.size()) s.mics[(size_t) mic - 1].group = id;
-    else if (mic == kMainMicStrip) s.mainGroup = id;
-    else if (mic == 0) s.group = id;
-}
-
-bool KitManager::setStripMix (int slot, int mic, float volumeDb, float pan, bool mute, bool solo, bool linked)
-{
-    std::lock_guard<std::recursive_mutex> l (mutex);
-    if (slot < 0 || slot >= kNumKitSlots) return false;
-    auto& s = slots[(size_t) slot];
-    const bool isMain = mic == kMainMicStrip;
-    const bool isMic = (mic >= 1 && mic <= (int) s.mics.size()) || isMain;
-    // the strip's own values (volume: -100 = -inf)
-    float* vol = isMain ? &s.mainVolumeDb : isMic ? &s.mics[(size_t) mic - 1].volumeDb : &s.volumeDb;
-    float* pn  = isMain ? &s.mainPan : isMic ? &s.mics[(size_t) mic - 1].pan : &s.pan;
-    bool*  mu  = isMain ? &s.mainMute : isMic ? &s.mics[(size_t) mic - 1].mute : &s.mute;
-    const int gid = isMain ? s.mainGroup : isMic ? s.mics[(size_t) mic - 1].group : s.group;
-    auto eff = [] (float db) { return juce::jmax (-60.0f, db); };   // -inf counts as the bottom of the fader
-    const float dDb = eff (volumeDb) - eff (*vol), dPan = pan - *pn;
-    const bool muteChanged = mute != *mu, soloChanged = ! isMic && solo != s.solo;
-    *vol = juce::jlimit (-100.0f, 12.0f, volumeDb);
-    *pn = juce::jlimit (-1.0f, 1.0f, pan);
-    *mu = mute;
-    if (! isMic) s.solo = solo;
-
-    bool groupOn = false;
-    for (auto& g : groups) if (g.id == gid) groupOn = g.on;
-    if (! linked || gid == 0 || ! groupOn) return false;
-    bool changed = false;
-    auto move = [&] (float& v, float& p, bool& m, bool* so)
-    {
-        if (dDb != 0.0f)
-        {
-            const float nv = juce::jlimit (-60.0f, 12.0f, eff (v) + dDb);
-            v = nv <= -59.9f ? -100.0f : nv;
-        }
-        p = juce::jlimit (-1.0f, 1.0f, p + dPan);
-        if (muteChanged) m = mute;
-        if (soloChanged && so != nullptr) *so = solo;
-        changed = true;
-    };
-    for (int i = 0; i < kNumKitSlots; ++i)
-    {
-        auto& o = slots[(size_t) i];
-        if (o.group == gid && ! (i == slot && ! isMic)) move (o.volumeDb, o.pan, o.mute, &o.solo);
-        if (o.mainGroup == gid && ! o.mics.empty() && ! (i == slot && isMain)) move (o.mainVolumeDb, o.mainPan, o.mainMute, nullptr);
-        for (int k = 0; k < (int) o.mics.size(); ++k)
-            if (o.mics[(size_t) k].group == gid && ! (i == slot && isMic && ! isMain && k == mic - 1))
-                move (o.mics[(size_t) k].volumeDb, o.mics[(size_t) k].pan, o.mics[(size_t) k].mute, nullptr);
-    }
-    return changed;
 }
 
 juce::String KitManager::getSlotName (int i) const
@@ -519,9 +389,7 @@ void KitManager::clearAll()
         slots[(size_t) i].mics.clear();
         slots[(size_t) i].micName = {};
         if (isPadSlot (i)) { slots[(size_t) i].name = {}; slots[(size_t) i].midiNote = -1; }
-        slots[(size_t) i].group = 0;
     }
-    setDefaultGroups();   // a new kit starts with the default groups
 }
 
 int KitManager::importFolder (const juce::File& folder, juce::StringArray* unassigned)
@@ -619,16 +487,14 @@ juce::var KitManager::toVar() const
         if (s.mute) o->setProperty ("mute", true);
         if (s.solo) o->setProperty ("solo", true);
         if (s.output > 0) o->setProperty ("output", s.output);
-        if (s.group > 0) o->setProperty ("group", s.group);
         if (s.expanded) o->setProperty ("expanded", true);
-        if (s.mainVolumeDb != 0.0f || s.mainPan != 0.0f || s.mainMute || s.mainOutput >= 0 || s.mainGroup > 0)
+        if (s.mainVolumeDb != 0.0f || s.mainPan != 0.0f || s.mainMute || s.mainOutput >= 0)
         {
             auto* mm = new juce::DynamicObject();
             mm->setProperty ("volumeDb", s.mainVolumeDb);
             mm->setProperty ("pan", s.mainPan);
             if (s.mainMute) mm->setProperty ("mute", true);
             if (s.mainOutput >= 0) mm->setProperty ("output", s.mainOutput);
-            if (s.mainGroup > 0) mm->setProperty ("group", s.mainGroup);
             o->setProperty ("mainMic", juce::var (mm));
         }
         o->setProperty ("roundRobin", s.rrMode == RoundRobinMode::Cycle ? "cycle" : "random");
@@ -660,7 +526,6 @@ juce::var KitManager::toVar() const
                 mo->setProperty ("pan", m.pan);
                 if (m.mute) mo->setProperty ("mute", true);
                 if (m.output >= 0) mo->setProperty ("output", m.output);
-                if (m.group > 0) mo->setProperty ("group", m.group);
                 mo->setProperty ("layers", layersVar (m.layers));
                 mics.add (juce::var (mo));
             }
@@ -669,17 +534,6 @@ juce::var KitManager::toVar() const
         insts.add (juce::var (o));
     }
     root->setProperty ("instruments", insts);
-    juce::Array<juce::var> gs;
-    for (auto& g : groups)
-    {
-        auto* go = new juce::DynamicObject();
-        go->setProperty ("id", g.id);
-        go->setProperty ("name", g.name);
-        go->setProperty ("colour", juce::String::toHexString ((int) g.colour));
-        go->setProperty ("on", g.on);
-        gs.add (juce::var (go));
-    }
-    root->setProperty ("groups", gs);   // written even when empty: no groups stays no groups
     return juce::var (root);
 }
 
@@ -714,7 +568,6 @@ void KitManager::fromVar (const juce::var& v)
             s.mute = (bool) iv.getProperty ("mute", false);
             s.solo = (bool) iv.getProperty ("solo", false);
             s.output = juce::jmax (0, (int) iv.getProperty ("output", 0));
-            s.group = juce::jmax (0, (int) iv.getProperty ("group", 0));
             s.expanded = (bool) iv.getProperty ("expanded", false);
             if (const auto mm = iv.getProperty ("mainMic", {}); mm.isObject())
             {
@@ -722,7 +575,6 @@ void KitManager::fromVar (const juce::var& v)
                 s.mainPan = juce::jlimit (-1.0f, 1.0f, (float) (double) mm.getProperty ("pan", 0.0));
                 s.mainMute = (bool) mm.getProperty ("mute", false);
                 s.mainOutput = juce::jmax (-1, (int) mm.getProperty ("output", -1));
-                s.mainGroup = juce::jmax (0, (int) mm.getProperty ("group", 0));
             }
             s.rrMode = iv.getProperty ("roundRobin", "cycle").toString() == "random" ? RoundRobinMode::Random : RoundRobinMode::Cycle;
             auto readLayers = [] (const juce::var& lsv)
@@ -752,40 +604,12 @@ void KitManager::fromVar (const juce::var& v)
                     m.pan = juce::jlimit (-1.0f, 1.0f, (float) (double) mv.getProperty ("pan", 0.0));
                     m.mute = (bool) mv.getProperty ("mute", false);
                     m.output = juce::jmax (-1, (int) mv.getProperty ("output", -1));
-                    m.group = juce::jmax (0, (int) mv.getProperty ("group", 0));
                     m.layers = readLayers (mv.getProperty ("layers", {}));
                     s.mics.push_back (m);
                 }
         }
     }
 
-    // mixer groups (projects saved before groups existed get the default ones)
-    if (auto* gs = v.getProperty ("groups", {}).getArray())
-    {
-        groups.clear();
-        nextGroupId = 1;
-        for (auto& gv : *gs)
-        {
-            if ((int) groups.size() >= kMaxGroups) break;
-            MixGroup g;
-            g.id = (int) gv.getProperty ("id", 0);
-            if (g.id <= 0) continue;
-            g.name = gv.getProperty ("name", "Group").toString();
-            g.colour = (juce::uint32) gv.getProperty ("colour", "ff4fa3e0").toString().getHexValue32();
-            g.on = (bool) gv.getProperty ("on", true);
-            groups.push_back (g);
-            nextGroupId = juce::jmax (nextGroupId, g.id + 1);
-        }
-        auto known = [this] (int id) { for (auto& g : groups) if (g.id == id) return true; return false; };
-        for (auto& s : slots)
-        {
-            if (! known (s.group)) s.group = 0;
-            if (! known (s.mainGroup)) s.mainGroup = 0;
-            for (auto& m : s.mics) if (! known (m.group)) m.group = 0;
-        }
-    }
-    else
-        setDefaultGroups();
 }
 
 namespace

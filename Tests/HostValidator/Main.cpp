@@ -363,7 +363,14 @@ int main (int argc, char** argv)
         else inst->setPlayHead (nullptr);               // no position information at all
         inst->prepareToPlay (48000.0, 512);
         playTransport (*inst, ph, 480000, 6.0, 512);
-        const auto st = inspectState (*inst);
+        // hits reach the lane through a background step: let it catch up (slow CI machines need a moment)
+        auto st = inspectState (*inst);
+        for (int i = 0, last = -1; i < 40 && (st.triggers < 22 || st.triggers != last); ++i)
+        {
+            last = st.triggers;
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
+            st = inspectState (*inst);
+        }
         check (st.triggers >= 22 && st.triggers <= 25,
                juce::String (variant == 0 ? "host without play flag" : "host without position") + ": notes still appear in the lane: "
                    + juce::String (st.triggers) + " (expected 24)");

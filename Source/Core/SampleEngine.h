@@ -53,7 +53,8 @@ struct SlotMixer
         std::atomic<bool>  mute { false }, solo { false };
         std::atomic<int>   output { 0 };      // 0 = main output, k = extra output k (Out k+1)
         std::atomic<float> meter { 0.0f };    // peak since the UI last read it (exchange 0); all the drum's mics
-        /** The drum's extra mics: their own volume / pan / mute / output, under the drum's volume / mute / solo. */
+        /** The drum's mics: their own volume / pan / mute / output, under the drum's volume / mute / solo / output;
+            a mic's pan adds to the drum's. */
         struct Mic
         {
             std::atomic<float> gain { 1.0f };
@@ -63,6 +64,7 @@ struct SlotMixer
             std::atomic<float> meter { 0.0f };
         };
         std::array<Mic, kMaxMics> mics;
+        Mic main;   // the drum's main mic (when it has extra mics); neutral otherwise
     };
     std::array<Slot, kNumKitSlots> slots;
     std::atomic<bool> anySolo { false };

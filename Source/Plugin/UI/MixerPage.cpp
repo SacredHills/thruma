@@ -51,11 +51,11 @@ MixerStrip::MixerStrip (ThrumaProcessor& p, int s, int m) : proc (p), slot (s), 
         dbValue.setText (fader.getTextFromValue (fader.getValue()), juce::dontSendNotification);
     };
 
-    output.setTooltip (mic > 0 ? "Where this mic plays: Drum = wherever its drum plays; or the main output, or one of Thruma's extra outputs (e.g. all the room mics on one output)."
+    output.setTooltip (mic != 0 ? "Where this mic plays: Drum = wherever its drum plays; or the main output, or one of Thruma's extra outputs (e.g. all the room mics on one output)."
                                : "Where this drum plays: the main output, or one of Thruma's extra outputs (turn those on in your DAW to give each drum its own channel).");
     output.onChange = [this]
     {
-        if (mic > 0) proc.getKitManager().setMicOutput (slot, mic, output.getSelectedId() - 2);   // id 1 = with the drum (-1)
+        if (mic != 0) proc.getKitManager().setMicOutput (slot, mic, output.getSelectedId() - 2);   // id 1 = with the drum (-1)
         else proc.getKitManager().setOutput (slot, juce::jmax (0, output.getSelectedId() - 1));
         proc.syncMixer();
     };
@@ -77,7 +77,11 @@ MixerStrip::MixerStrip (ThrumaProcessor& p, int s, int m) : proc (p), slot (s), 
     }
     mute.setColour (juce::TextButton::buttonOnColourId, colours::danger);
     solo.setColour (juce::TextButton::buttonOnColourId, colours::trigger);
-    mute.setTooltip (mic > 0 ? "Mute this mic" : "Mute (the drum and all its mics)");
+    mute.setTooltip (mic != 0 ? "Mute this mic" : "Mute (the drum and all its mics)");
+    expandBtn.setClickingTogglesState (false);
+    expandBtn.setTooltip ("Show or hide this drum's mic strips");
+    expandBtn.onClick = [this] { if (onExpand) onExpand(); };
+    addChildComponent (expandBtn);
     solo.setTooltip ("Solo");
     solo.setVisible (mic == 0);   // solo works per drum
 
@@ -100,34 +104,46 @@ MixerStrip::MixerStrip (ThrumaProcessor& p, int s, int m) : proc (p), slot (s), 
     refresh();
 }
 
+namespace
+{
+    // one strip's mix: the drum (mic 0), its main mic (KitManager::kMainMicStrip) or extra mic k
+    struct StripMix { float vol = 0, pan = 0; bool mute = false; int output = 0; bool empty = true; juce::String micName; };
+    StripMix stripMix (const KitManager::SlotModel& m, int mic)
+    {
+        StripMix x;
+        if (mic >= 1 && mic <= (int) m.mics.size())
+        {
+            const auto& mm = m.mics[(size_t) mic - 1];
+            x = { mm.volumeDb, mm.pan, mm.mute, mm.output, mm.isEmpty(), mm.name };
+        }
+        else if (mic == KitManager::kMainMicStrip) x = { m.mainVolumeDb, m.mainPan, m.mainMute, m.mainOutput, m.isEmpty(), m.getMicName (0) };
+        else x = { m.volumeDb, m.pan, m.mute, m.output, m.isEmpty() && m.mics.empty(), {} };
+        return x;
+    }
+}
+
 void MixerStrip::refresh()
 {
     auto& km = proc.getKitManager();
     const auto m = km.getSlot (slot);
-    if (mic > 0 && mic <= (int) m.mics.size())
+    const auto x = stripMix (m, mic);
+    const auto drum = km.getSlotName (slot);
+    const int nMics = (int) m.mics.size();
+    if (mic != 0)
     {
-        const auto& mm = m.mics[(size_t) mic - 1];
-        name.setText (km.getSlotName (slot) + "\n" + mm.name, juce::dontSendNotification);
-        name.setTooltip (km.getSlotName (slot) + " - " + mm.name + " mic");
-        pan.setValue (mm.pan * 100.0f, juce::dontSendNotification);
-        fader.setValue (mm.volumeDb <= -59.9f ? -60.0 : mm.volumeDb, juce::dontSendNotification);
-        mute.setToggleState (mm.mute, juce::dontSendNotification);
-        hasSamples = ! mm.isEmpty();
+        name.setText (drum + "\n" + x.micName, juce::dontSendNotification);
+        name.setTooltip (drum + " - " + x.micName + " mic (under the " + drum + " strip: its volume, mute, solo and pan act on every mic)");
     }
     else
     {
-        const bool hasMics = ! m.mics.empty();
-        name.setText (km.getSlotName (slot) + (hasMics ? "\n" + m.getMicName (0) : juce::String()), juce::dontSendNotification);
-        name.setTooltip (km.getSlotName (slot) + (hasMics ? " - volume, mute and solo act on all its mics; pan and output on the "
-                                                                + m.getMicName (0) + " mic" : juce::String()));
-        pan.setValue (m.pan * 100.0f, juce::dontSendNotification);
-        fader.setValue (m.volumeDb <= -59.9f ? -60.0 : m.volumeDb, juce::dontSendNotification);
-        mute.setToggleState (m.mute, juce::dontSendNotification);
-        solo.setToggleState (m.solo, juce::dontSendNotification);
-        hasSamples = ! m.isEmpty();
+        name.setText (drum, juce::dontSendNotification);
+        name.setTooltip (nMics > 0 ? drum + " - the whole drum, all " + juce::String (nMics + 1) + " mics: volume, pan, mute, solo and output" : drum);
     }
-    panValue.setText (pan.getTextFromValue (pan.getValue()), juce::dontSendNotification);
-    dbValue.setText (fader.getTextFromValue (fader.getValue()), juce::dontSendNotification);
+    expandBtn.setVisible (mic == 0 && nMics > 0);
+    expandBtn.setButtonText ((m.expanded ? "- " : "+ ") + juce::String (nMics + 1) + " mics");
+    expandBtn.setToggleState (m.expanded, juce::dontSendNotification);
+    hasSamples = ! x.empty;
+    refreshMix();
     refreshOutputs();
     refreshGroups();
     name.setColour (juce::Label::textColourId, hasSamples ? colours::text : colours::textDim);
@@ -137,12 +153,11 @@ void MixerStrip::refresh()
 void MixerStrip::refreshMix()
 {
     const auto m = proc.getKitManager().getSlot (slot);
-    const bool isMic = mic > 0 && mic <= (int) m.mics.size();
-    const float vol = isMic ? m.mics[(size_t) mic - 1].volumeDb : m.volumeDb, pn = isMic ? m.mics[(size_t) mic - 1].pan : m.pan;
-    pan.setValue (pn * 100.0f, juce::dontSendNotification);
-    fader.setValue (vol <= -59.9f ? -60.0 : vol, juce::dontSendNotification);
-    mute.setToggleState (isMic ? m.mics[(size_t) mic - 1].mute : m.mute, juce::dontSendNotification);
-    if (! isMic) solo.setToggleState (m.solo, juce::dontSendNotification);
+    const auto x = stripMix (m, mic);
+    pan.setValue (x.pan * 100.0f, juce::dontSendNotification);
+    fader.setValue (x.vol <= -59.9f ? -60.0 : x.vol, juce::dontSendNotification);
+    mute.setToggleState (x.mute, juce::dontSendNotification);
+    if (mic == 0) solo.setToggleState (m.solo, juce::dontSendNotification);
     panValue.setText (pan.getTextFromValue (pan.getValue()), juce::dontSendNotification);
     dbValue.setText (fader.getTextFromValue (fader.getValue()), juce::dontSendNotification);
     repaint();
@@ -172,9 +187,9 @@ void MixerStrip::refreshOutputs()
 {
     // "Main", then the extra outputs; ones the host has not turned on are marked
     // mic strips: id 1 = with the drum (-1), id k + 2 = output k; drum strips: id k + 1 = output k
-    const int base = mic > 0 ? 2 : 1;
+    const int base = mic != 0 ? 2 : 1;
     output.clear (juce::dontSendNotification);
-    if (mic > 0) output.addItem ("Drum", 1);   // plays wherever its drum plays
+    if (mic != 0) output.addItem ("Drum", 1);   // plays wherever its drum plays
     output.addItem ("Main", base);
     for (int k = 1; k < proc.getBusCount (false) && k <= AuxTargets::kMax; ++k)
     {
@@ -182,8 +197,7 @@ void MixerStrip::refreshOutputs()
         output.addItem ("Out " + juce::String (k + 1) + (bus != nullptr && bus->isEnabled() ? "" : "  (off in DAW)"), k + base);
     }
     const auto m = proc.getKitManager().getSlot (slot);
-    if (mic > 0 && mic <= (int) m.mics.size()) output.setSelectedId (m.mics[(size_t) mic - 1].output + 2, juce::dontSendNotification);
-    else output.setSelectedId (m.output + 1, juce::dontSendNotification);
+    output.setSelectedId (stripMix (m, mic).output + base, juce::dontSendNotification);
 }
 
 void MixerStrip::push()
@@ -210,11 +224,12 @@ void MixerStrip::resized()
 {
     auto r = getLocalBounds().reduced (5, 6);
     name.setBounds (r.removeFromTop (30));
+    expandBtn.setBounds (r.removeFromTop (20).reduced (2, 0));   // every strip keeps the row, so faders line up
     r.removeFromTop (2);
     pan.setBounds (r.removeFromTop (44).withSizeKeepingCentre (44, 44));
     panValue.setBounds (r.removeFromTop (16));
     auto ms = r.removeFromTop (24);
-    if (mic > 0) mute.setBounds (ms.withSizeKeepingCentre (ms.getWidth() / 2, ms.getHeight()));
+    if (mic != 0) mute.setBounds (ms.withSizeKeepingCentre (ms.getWidth() / 2, ms.getHeight()));
     else
     {
         mute.setBounds (ms.removeFromLeft (ms.getWidth() / 2 - 2));
@@ -234,7 +249,7 @@ void MixerStrip::paint (juce::Graphics& g)
 {
     auto b = getLocalBounds().toFloat().reduced (1.0f);
     // mic strips are a shade darker, so a drum and its mics read as one group
-    g.setColour ((mic > 0 ? colours::panel : colours::panelRaised).interpolatedWith (colours::accent, 0.25f * hitGlow));
+    g.setColour ((mic != 0 ? colours::panel : colours::panelRaised).interpolatedWith (colours::accent, 0.25f * hitGlow));
     g.fillRoundedRectangle (b, 6.0f);
     g.setColour (colours::outline);
     g.drawRoundedRectangle (b, 6.0f, 1.0f);
@@ -273,6 +288,7 @@ MixerPage::MixerPage (ThrumaProcessor& p) : proc (p)
         {
             proc.getKitManager().setMix (i, 0.0f, 0.0f, false, false);
             for (int m = 1; m <= (int) proc.getKitManager().getSlot (i).mics.size(); ++m) proc.getKitManager().setMicMix (i, m, 0.0f, 0.0f, false);
+            proc.getKitManager().setMicMix (i, KitManager::kMainMicStrip, 0.0f, 0.0f, false);
         }
         proc.syncMixer();
         for (auto* s : strips) s->refresh();
@@ -296,7 +312,7 @@ juce::String MixerPage::currentLayout() const
     auto& km = proc.getKitManager();
     juce::String sig (km.getNumUsedPads());
     for (int i = 0; i < kNumKitSlots; ++i)
-        if (const auto n = km.getSlot (i).mics.size(); n > 0) sig << " " << i << ":" << (int) n;
+        if (const auto m = km.getSlot (i); ! m.mics.empty()) sig << " " << i << ":" << (int) m.mics.size() << (m.expanded ? "+" : "");
     return sig;
 }
 
@@ -366,13 +382,23 @@ void MixerPage::rebuild()
     {
         const int slot = slotForRow (row);
         holder.addAndMakeVisible (strips.add (new MixerStrip (proc, slot)));
-        const int nm = (int) proc.getKitManager().getSlot (slot).mics.size();
-        for (int m = 1; m <= nm; ++m) holder.addAndMakeVisible (strips.add (new MixerStrip (proc, slot, m)));
+        const auto sm = proc.getKitManager().getSlot (slot);
+        if (sm.mics.empty() || ! sm.expanded) continue;   // a drum folds its mics into one strip until it is expanded
+        holder.addAndMakeVisible (strips.add (new MixerStrip (proc, slot, KitManager::kMainMicStrip)));
+        for (int m = 1; m <= (int) sm.mics.size(); ++m) holder.addAndMakeVisible (strips.add (new MixerStrip (proc, slot, m)));
     }
     for (auto* st : strips)
     {
         st->onGroupMoved = [this] { proc.syncMixer(); for (auto* o : strips) o->refreshMix(); };
         st->onGroupsChanged = [this] { groupsChanged(); };
+        const int sl = st->getSlot();
+        st->onExpand = [this, sl]
+        {
+            auto& km = proc.getKitManager();
+            km.setExpanded (sl, ! km.getSlot (sl).expanded);
+            proc.markStateChanged();
+            juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<MixerPage> (this)] { if (safe != nullptr) safe->rebuild(); });
+        };
     }
     rebuildGroupBar();
 }
@@ -407,7 +433,7 @@ void MixerPage::resized()
     for (auto* s : strips)
     {
         if (s->getSlot() == kNumInstruments && s->getMic() == 0) x += 10;   // a little gap before the pads
-        if (s->getMic() == 1) x -= kGap - 2;                                  // a drum's mics sit close to it
+        if (s->getMic() == KitManager::kMainMicStrip) x -= kGap - 2;           // a drum's mics sit close to it
         s->setBounds (x, 0, kStripW, h);
         x += kStripW + kGap;
     }
@@ -431,8 +457,10 @@ void MixerPage::timerCallback()
     for (auto* s : strips)
     {
         const auto i = (size_t) s->getSlot();
-        const float peak = s->getMic() > 0 && s->getMic() <= kMaxMics ? mx.slots[i].mics[(size_t) s->getMic() - 1].meter.exchange (0.0f, std::memory_order_relaxed)
-                                                                       : mx.slots[i].meter.exchange (0.0f, std::memory_order_relaxed);
+        const int sm = s->getMic();
+        const float peak = sm >= 1 && sm <= kMaxMics ? mx.slots[i].mics[(size_t) sm - 1].meter.exchange (0.0f, std::memory_order_relaxed)
+                         : sm == KitManager::kMainMicStrip ? mx.slots[i].main.meter.exchange (0.0f, std::memory_order_relaxed)
+                                                           : mx.slots[i].meter.exchange (0.0f, std::memory_order_relaxed);
         s->tick (peak, hits[i] ? 1.0f : 0.0f);
     }
 }

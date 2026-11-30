@@ -1,6 +1,8 @@
 #include "KitManager.h"
 #include "TciReader.h"
 
+#include <thread>
+
 namespace thruma
 {
 
@@ -66,6 +68,7 @@ void KitManager::removeGroup (int id)
     for (auto& s : slots)
     {
         if (s.group == id) s.group = 0;
+        if (s.mainGroup == id) s.mainGroup = 0;
         for (auto& m : s.mics) if (m.group == id) m.group = 0;
     }
 }
@@ -87,6 +90,7 @@ int KitManager::getStripGroup (int slot, int mic) const
     if (slot < 0 || slot >= kNumKitSlots) return 0;
     const auto& s = slots[(size_t) slot];
     if (mic >= 1 && mic <= (int) s.mics.size()) return s.mics[(size_t) mic - 1].group;
+    if (mic == kMainMicStrip) return s.mainGroup;
     return mic == 0 ? s.group : 0;
 }
 
@@ -99,6 +103,7 @@ void KitManager::setStripGroup (int slot, int mic, int id)
     if (! known) return;
     auto& s = slots[(size_t) slot];
     if (mic >= 1 && mic <= (int) s.mics.size()) s.mics[(size_t) mic - 1].group = id;
+    else if (mic == kMainMicStrip) s.mainGroup = id;
     else if (mic == 0) s.group = id;
 }
 
@@ -107,12 +112,13 @@ bool KitManager::setStripMix (int slot, int mic, float volumeDb, float pan, bool
     std::lock_guard<std::recursive_mutex> l (mutex);
     if (slot < 0 || slot >= kNumKitSlots) return false;
     auto& s = slots[(size_t) slot];
-    const bool isMic = mic >= 1 && mic <= (int) s.mics.size();
+    const bool isMain = mic == kMainMicStrip;
+    const bool isMic = (mic >= 1 && mic <= (int) s.mics.size()) || isMain;
     // the strip's own values (volume: -100 = -inf)
-    float* vol = isMic ? &s.mics[(size_t) mic - 1].volumeDb : &s.volumeDb;
-    float* pn  = isMic ? &s.mics[(size_t) mic - 1].pan : &s.pan;
-    bool*  mu  = isMic ? &s.mics[(size_t) mic - 1].mute : &s.mute;
-    const int gid = isMic ? s.mics[(size_t) mic - 1].group : s.group;
+    float* vol = isMain ? &s.mainVolumeDb : isMic ? &s.mics[(size_t) mic - 1].volumeDb : &s.volumeDb;
+    float* pn  = isMain ? &s.mainPan : isMic ? &s.mics[(size_t) mic - 1].pan : &s.pan;
+    bool*  mu  = isMain ? &s.mainMute : isMic ? &s.mics[(size_t) mic - 1].mute : &s.mute;
+    const int gid = isMain ? s.mainGroup : isMic ? s.mics[(size_t) mic - 1].group : s.group;
     auto eff = [] (float db) { return juce::jmax (-60.0f, db); };   // -inf counts as the bottom of the fader
     const float dDb = eff (volumeDb) - eff (*vol), dPan = pan - *pn;
     const bool muteChanged = mute != *mu, soloChanged = ! isMic && solo != s.solo;
@@ -141,8 +147,9 @@ bool KitManager::setStripMix (int slot, int mic, float volumeDb, float pan, bool
     {
         auto& o = slots[(size_t) i];
         if (o.group == gid && ! (i == slot && ! isMic)) move (o.volumeDb, o.pan, o.mute, &o.solo);
+        if (o.mainGroup == gid && ! o.mics.empty() && ! (i == slot && isMain)) move (o.mainVolumeDb, o.mainPan, o.mainMute, nullptr);
         for (int k = 0; k < (int) o.mics.size(); ++k)
-            if (o.mics[(size_t) k].group == gid && ! (i == slot && isMic && k == mic - 1))
+            if (o.mics[(size_t) k].group == gid && ! (i == slot && isMic && ! isMain && k == mic - 1))
                 move (o.mics[(size_t) k].volumeDb, o.mics[(size_t) k].pan, o.mics[(size_t) k].mute, nullptr);
     }
     return changed;
@@ -354,11 +361,24 @@ void KitManager::renameMic (int inst, int mic, const juce::String& name)
     else if (mic >= 1 && mic <= (int) s.mics.size() && name.trim().isNotEmpty()) s.mics[(size_t) mic - 1].name = name.trim();
 }
 
+void KitManager::setExpanded (int inst, bool e)
+{
+    std::lock_guard<std::recursive_mutex> l (mutex);
+    if (inst >= 0 && inst < kNumKitSlots) slots[(size_t) inst].expanded = e;
+}
+
 void KitManager::setMicMix (int inst, int mic, float volumeDb, float pan, bool mute)
 {
     std::lock_guard<std::recursive_mutex> l (mutex);
     if (inst < 0 || inst >= kNumKitSlots) return;
     auto& s = slots[(size_t) inst];
+    if (mic == kMainMicStrip)
+    {
+        s.mainVolumeDb = juce::jlimit (-100.0f, 12.0f, volumeDb);
+        s.mainPan = juce::jlimit (-1.0f, 1.0f, pan);
+        s.mainMute = mute;
+        return;
+    }
     if (mic < 1 || mic > (int) s.mics.size()) return;
     auto& m = s.mics[(size_t) mic - 1];
     m.volumeDb = juce::jlimit (-100.0f, 12.0f, volumeDb);
@@ -371,7 +391,8 @@ void KitManager::setMicOutput (int inst, int mic, int output)
     std::lock_guard<std::recursive_mutex> l (mutex);
     if (inst < 0 || inst >= kNumKitSlots) return;
     auto& s = slots[(size_t) inst];
-    if (mic >= 1 && mic <= (int) s.mics.size()) s.mics[(size_t) mic - 1].output = juce::jmax (-1, output);
+    if (mic == kMainMicStrip) s.mainOutput = juce::jmax (-1, output);
+    else if (mic >= 1 && mic <= (int) s.mics.size()) s.mics[(size_t) mic - 1].output = juce::jmax (-1, output);
 }
 
 namespace
@@ -468,8 +489,11 @@ int KitManager::loadMicFiles (int inst, int mic, const juce::Array<juce::File>& 
         if (mic < 0) { error = "This drum has " + juce::String (kMaxMics + 1) + " mics already."; return -1; }
     }
     if (! audio.isEmpty()) { assignFiles (inst, audio, mic); return mic; }
-    for (auto& L : layers) for (auto& f : L.files) loadSample (f);
-    releaseTciCache();
+    {
+        juce::Array<juce::File> fs;
+        for (auto& L : layers) fs.addArray (L.files);
+        loadInParallel (fs, 0.0);
+    }
     std::lock_guard<std::recursive_mutex> l (mutex);
     givePadANote (inst);
     slots[(size_t) inst].layersOf (mic) = layers;
@@ -596,6 +620,17 @@ juce::var KitManager::toVar() const
         if (s.solo) o->setProperty ("solo", true);
         if (s.output > 0) o->setProperty ("output", s.output);
         if (s.group > 0) o->setProperty ("group", s.group);
+        if (s.expanded) o->setProperty ("expanded", true);
+        if (s.mainVolumeDb != 0.0f || s.mainPan != 0.0f || s.mainMute || s.mainOutput >= 0 || s.mainGroup > 0)
+        {
+            auto* mm = new juce::DynamicObject();
+            mm->setProperty ("volumeDb", s.mainVolumeDb);
+            mm->setProperty ("pan", s.mainPan);
+            if (s.mainMute) mm->setProperty ("mute", true);
+            if (s.mainOutput >= 0) mm->setProperty ("output", s.mainOutput);
+            if (s.mainGroup > 0) mm->setProperty ("group", s.mainGroup);
+            o->setProperty ("mainMic", juce::var (mm));
+        }
         o->setProperty ("roundRobin", s.rrMode == RoundRobinMode::Cycle ? "cycle" : "random");
         auto layersVar = [] (const std::vector<LayerModel>& ls)
         {
@@ -680,6 +715,15 @@ void KitManager::fromVar (const juce::var& v)
             s.solo = (bool) iv.getProperty ("solo", false);
             s.output = juce::jmax (0, (int) iv.getProperty ("output", 0));
             s.group = juce::jmax (0, (int) iv.getProperty ("group", 0));
+            s.expanded = (bool) iv.getProperty ("expanded", false);
+            if (const auto mm = iv.getProperty ("mainMic", {}); mm.isObject())
+            {
+                s.mainVolumeDb = juce::jlimit (-100.0f, 12.0f, (float) (double) mm.getProperty ("volumeDb", 0.0));
+                s.mainPan = juce::jlimit (-1.0f, 1.0f, (float) (double) mm.getProperty ("pan", 0.0));
+                s.mainMute = (bool) mm.getProperty ("mute", false);
+                s.mainOutput = juce::jmax (-1, (int) mm.getProperty ("output", -1));
+                s.mainGroup = juce::jmax (0, (int) mm.getProperty ("group", 0));
+            }
             s.rrMode = iv.getProperty ("roundRobin", "cycle").toString() == "random" ? RoundRobinMode::Random : RoundRobinMode::Cycle;
             auto readLayers = [] (const juce::var& lsv)
             {
@@ -736,6 +780,7 @@ void KitManager::fromVar (const juce::var& v)
         for (auto& s : slots)
         {
             if (! known (s.group)) s.group = 0;
+            if (! known (s.mainGroup)) s.mainGroup = 0;
             for (auto& m : s.mics) if (! known (m.group)) m.group = 0;
         }
     }
@@ -880,6 +925,9 @@ bool KitManager::saveModelTde (const SlotModel& m, const juce::String& drum, con
             mics.add (juce::var (mo));
         }
         root->setProperty ("mics", mics);
+        root->setProperty ("mainVolumeDb", m.mainVolumeDb);
+        root->setProperty ("mainPan", m.mainPan);
+        if (m.mainMute) root->setProperty ("mainMute", true);
     }
     const auto json = juce::JSON::toString (juce::var (root), false);
     zip.addEntry (new juce::MemoryInputStream (json.toRawUTF8(), json.getNumBytesAsUTF8(), true), 6, "thruma-tde.json", juce::Time::getCurrentTime());
@@ -1039,6 +1087,9 @@ bool KitManager::readTdeSlot (const juce::File& tde, SlotModel& out, juce::Strin
             m.layers = readLayers (mv.getProperty ("layers", {}));
             out.mics.push_back (m);
         }
+    out.mainVolumeDb = juce::jlimit (-100.0f, 12.0f, (float) (double) v.getProperty ("mainVolumeDb", 0.0));
+    out.mainPan = juce::jlimit (-1.0f, 1.0f, (float) (double) v.getProperty ("mainPan", 0.0));
+    out.mainMute = (bool) v.getProperty ("mainMute", false);
     out.rrMode = v.getProperty ("roundRobin", "cycle").toString() == "random" ? RoundRobinMode::Random : RoundRobinMode::Cycle;
     out.name = v.getProperty ("name", tde.getFileNameWithoutExtension()).toString();
     if (out.layers.empty()) { error = tde.getFileName() + " has no samples."; return false; }
@@ -1107,7 +1158,7 @@ bool KitManager::loadSlotFiles (int slot, const juce::Array<juce::File>& filesIn
         if (isTciFile (f))
         {
             if (! readTciLayers (f, one.layers, e)) { problems.add (e); continue; }
-            for (auto& L : one.layers) for (auto& sf : L.files) loadSample (sf);   // while its TCI is decoded
+            // (its samples are decoded with the others below)
         }
         else if (! readTdeSlot (f, one, e)) { problems.add (e); continue; }
         const auto word = findMicName (f.getFileNameWithoutExtension());
@@ -1142,7 +1193,7 @@ bool KitManager::loadSlotFiles (int slot, const juce::Array<juce::File>& filesIn
     juce::Array<juce::File> all;
     for (auto& L : t.layers) all.addArray (L.files);
     for (auto& m : t.mics) for (auto& L : m.layers) all.addArray (L.files);
-    for (auto& f : all) loadSample (f);   // TDE samples (TCI ones are cached already)
+    loadInParallel (all, 0.0);
 
     if (leftOut > 0) problems.add (juce::String (leftOut) + " left out: a drum has at most " + juce::String (kMaxMics + 1) + " mics");
     error = problems.joinIntoString ("; ");
@@ -1193,7 +1244,7 @@ bool KitManager::loadSlotTde (int slot, const juce::File& tde, juce::String& err
     for (auto& L : t.layers) all.addArray (L.files);
     for (auto& m : t.mics) for (auto& L : m.layers) all.addArray (L.files);
     if (setProgress && getProgressPhase() != LoadPhase::None) setProgressTotal (all.size());
-    for (auto& f : all) loadSample (f);   // decode now (counts on the loading bar), outside the lock
+    loadInParallel (all, 0.0);   // decode now (counts on the loading bar), outside the lock
 
     std::lock_guard<std::recursive_mutex> l (mutex);
     givePadANote (slot);
@@ -1206,6 +1257,7 @@ bool KitManager::loadSlotTde (int slot, const juce::File& tde, juce::String& err
         for (auto& old : s.mics)
             if (old.name == m.name) m.output = old.output;
     s.mics = mics;
+    if (! t.mics.empty()) { s.mainVolumeDb = t.mainVolumeDb; s.mainPan = t.mainPan; s.mainMute = t.mainMute; }   // the mic balance saved in the TDE
     s.rrMode = t.rrMode;
     if (isPadSlot (slot) && s.name.isEmpty()) s.name = t.name;
     return true;
@@ -1215,7 +1267,8 @@ struct KitManager::TciCache
 {
     juce::String path;
     juce::Time mtime;
-    thruma::TciInstrument inst;
+    juce::int64 size = 0;
+    thruma::TciInstrument inst;           // layout only (samples not decoded)
     std::map<juce::String, int> byName;   // "<name>.wav" -> sample index
     std::vector<LayerModel> layers;
 };
@@ -1277,15 +1330,22 @@ juce::Time KitManager::sampleTime (const juce::File& f)
 
 std::shared_ptr<KitManager::TciCache> KitManager::getTci (const juce::File& tci, juce::String& error)
 {
-    std::lock_guard<std::mutex> l (tciMutex);
-    if (tciCache != nullptr && tciCache->path == tci.getFullPathName() && tciCache->mtime == tci.getLastModificationTime()) return tciCache;
+    const auto key = tci.getFullPathName();
+    {
+        std::lock_guard<std::mutex> l (tciMutex);
+        if (auto it = tciIndex.find (key); it != tciIndex.end()
+            && it->second->mtime == tci.getLastModificationTime() && it->second->size == tci.getSize())
+            return it->second;
+    }
+    // read the layout (no decoding: a sample is decoded when it is loaded), outside the lock
     juce::MemoryBlock data;
     if (! tci.loadFileAsData (data)) { error = "Could not read " + tci.getFileName(); return nullptr; }
     auto c = std::make_shared<TciCache>();
     std::string e;
-    if (! thruma::readTci ((const uint8_t*) data.getData(), data.getSize(), c->inst, e)) { error = tci.getFileName() + ": " + juce::String (e); return nullptr; }
-    c->path = tci.getFullPathName();
+    if (! thruma::readTci ((const uint8_t*) data.getData(), data.getSize(), c->inst, e, false)) { error = tci.getFileName() + ": " + juce::String (e); return nullptr; }
+    c->path = key;
     c->mtime = tci.getLastModificationTime();
+    c->size = tci.getSize();
     const auto base = juce::File::createLegalFileName (tci.getFileNameWithoutExtension());
     const auto& art = c->inst.articulations.front();
     const int nl = (int) art.layers.size();
@@ -1304,7 +1364,8 @@ std::shared_ptr<KitManager::TciCache> KitManager::getTci (const juce::File& tci,
         }
         c->layers.push_back (lm);
     }
-    tciCache = c;
+    std::lock_guard<std::mutex> l (tciMutex);
+    tciIndex[key] = c;
     return c;
 }
 
@@ -1328,8 +1389,15 @@ std::unique_ptr<juce::AudioFormatReader> KitManager::createReader (const juce::F
         auto t = getTci (c, err);
         if (t == nullptr) return nullptr;
         const auto it = t->byName.find (f.getFileName());
-        if (it == t->byName.end() || it->second < 0 || it->second >= (int) t->inst.samples.size()) return nullptr;
-        if (! writeTciWav (t->inst.samples[(size_t) it->second], t->inst.sampleRate, std::make_unique<juce::MemoryOutputStream> (data, false)))
+        if (it == t->byName.end() || it->second < 0 || it->second >= t->inst.numSamples()) return nullptr;
+        // read and decode just this sample
+        const auto [offset, size] = t->inst.sampleBlobs[(size_t) it->second];
+        juce::FileInputStream in (c);
+        juce::MemoryBlock blob (size);
+        if (! in.openedOk() || ! in.setPosition ((juce::int64) offset) || in.read (blob.getData(), (int) size) != (int) size) return nullptr;
+        thruma::TciSample sample;
+        if (! thruma::decodeTciSample ((const uint8_t*) blob.getData(), size, sample)) return nullptr;
+        if (! writeTciWav (sample, t->inst.sampleRate, std::make_unique<juce::MemoryOutputStream> (data, false)))
             return nullptr;
     }
     return std::unique_ptr<juce::AudioFormatReader> (formats.createReaderFor (std::make_unique<juce::MemoryInputStream> (std::move (data))));
@@ -1371,7 +1439,11 @@ bool KitManager::loadSlotTci (int slot, const juce::File& tci, juce::String& err
             if (files[i] == tci) { error = e; return false; }
             continue;   // a broken sibling: load the rest
         }
-        for (auto& L : layers) for (auto& f : L.files) loadSample (f);   // decode now (loading bar), outside the lock
+        {
+            juce::Array<juce::File> fs;
+            for (auto& L : layers) fs.addArray (L.files);
+            loadInParallel (fs, 0.0);   // decode now (loading bar), outside the lock
+        }
         if (main.empty()) main = layers;
         else
         {
@@ -1446,6 +1518,29 @@ int KitManager::countFiles() const
     return n;
 }
 
+void KitManager::loadInParallel (const juce::Array<juce::File>& files, double rate, std::map<juce::String, SamplePtr>* out)
+{
+    juce::Array<juce::File> todo;
+    for (auto& f : files) todo.addIfNotAlreadyThere (f);
+    std::mutex outMutex;
+    std::atomic<int> next { 0 };
+    auto work = [&]
+    {
+        for (;;)
+        {
+            const int i = next.fetch_add (1);
+            if (i >= todo.size() || aborting.load()) return;
+            auto sp = rate > 0.0 ? playbackSample (todo[i], rate) : loadSample (todo[i]);
+            if (out != nullptr) { std::lock_guard<std::mutex> l (outMutex); (*out)[todo[i].getFullPathName()] = sp; }
+        }
+    };
+    const int n = juce::jlimit (1, 8, (int) std::thread::hardware_concurrency() - 1);
+    std::vector<std::thread> threads;
+    for (int t = 1; t < juce::jmin (n, todo.size()); ++t) threads.emplace_back (work);
+    work();   // this thread helps too
+    for (auto& t : threads) t.join();
+}
+
 std::unique_ptr<Kit> KitManager::buildKit (double rate, juce::StringArray* missing)
 {
     std::array<SlotModel, kNumKitSlots> model;
@@ -1455,6 +1550,16 @@ std::unique_ptr<Kit> KitManager::buildKit (double rate, juce::StringArray* missi
         model = slots;
         name = kitName;
     }
+    // decode + convert every sample first, on several cores
+    juce::Array<juce::File> all;
+    for (auto& m : model)
+    {
+        for (auto& L : m.layers) all.addArray (L.files);
+        for (auto& mic : m.mics) for (auto& L : mic.layers) all.addArray (L.files);
+    }
+    std::map<juce::String, SamplePtr> ready;
+    loadInParallel (all, rate, &ready);
+
     auto kit = std::make_unique<Kit>();
     kit->name = name.toStdString();
     kit->playRate = rate;
@@ -1474,7 +1579,8 @@ std::unique_ptr<Kit> KitManager::buildKit (double rate, juce::StringArray* missi
                 layer.velHi = L.velHi;
                 for (auto& f : L.files)
                 {
-                    if (auto s = playbackSample (f, rate)) layer.samples.push_back (s);
+                    const auto it = ready.find (f.getFullPathName());
+                    if (it != ready.end() && it->second != nullptr) layer.samples.push_back (it->second);
                     else if (missing != nullptr) missing->add (f.getFullPathName());
                 }
                 if (! layer.samples.empty()) to.push_back (std::move (layer));

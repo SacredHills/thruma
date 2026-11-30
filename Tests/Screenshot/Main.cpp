@@ -2,6 +2,7 @@
 // writes PNG snapshots of the editor pages. Usage: ThrumaScreenshot <out-dir>
 #include "../../Source/Plugin/UI/TrackerLane.h"
 #include "../../Source/Plugin/UI/SamplesPage.h"
+#include "../../Source/Plugin/UI/MixerPage.h"
 #include "../../Source/Plugin/PluginProcessor.h"
 #include "../TestSignals.h"
 #include <thread>
@@ -193,7 +194,21 @@ int main (int argc, char** argv)
                 tp->getKitManager().setMix ((int) thruma::Instrument::Snare, -3.0f, -0.3f, false, false);
                 tp->getKitManager().setMix ((int) thruma::Instrument::Kick, 2.0f, 0.0f, false, true);
                 tp->syncMixer();
-                snap ("MIXER", "mixer.png");
+                snap ("MIXER", "mixer.png");   // the kick (In / OH / Room) folded into one strip
+                tp->getKitManager().setExpanded ((int) thruma::Instrument::Kick, true);
+                tp->getKitManager().setMicMix ((int) thruma::Instrument::Kick, thruma::KitManager::kMainMicStrip, -2.0f, 0.0f, false);
+                juce::MessageManager::callAsync ([&]
+                {
+                    std::function<void (juce::Component*)> go = [&] (juce::Component* c)
+                    {
+                        if (auto* mp = dynamic_cast<thruma::ui::MixerPage*> (c)) mp->rebuild();
+                        for (auto* k : c->getChildren()) go (k);
+                    };
+                    go (ed.get());
+                });
+                juce::Thread::sleep (300);
+                snap ({}, "mixer_expanded.png");
+                tp->getKitManager().setExpanded ((int) thruma::Instrument::Kick, false);
                 // CREATE with a recording of 24 hits at 4 levels (one left out, one selected)
                 juce::MessageManager::callAsync ([&]
                 {

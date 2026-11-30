@@ -128,7 +128,7 @@ std::vector<uint8_t> encodeTciSample (const TciSample& s, int blockValues)
     return out;
 }
 
-bool readTci (const uint8_t* data, size_t size, TciInstrument& out, std::string& error)
+bool readTci (const uint8_t* data, size_t size, TciInstrument& out, std::string& error, bool decodeSamples)
 {
     out = {};
     if (! isTciData (data, size)) { error = "not a Trigger instrument (.tci) file"; return false; }
@@ -152,13 +152,22 @@ bool readTci (const uint8_t* data, size_t size, TciInstrument& out, std::string&
             if (p + n > size) { error = "the file is cut short"; return false; }
             if (tag == 5)
             {
-                TciSample s;
-                if (! decodeTciSample (data + p, n, s))
+                out.sampleBlobs.emplace_back (p, (size_t) n);
+                if (decodeSamples)
                 {
-                    error = "could not decode sample " + std::to_string (out.samples.size() + 1);
+                    TciSample s;
+                    if (! decodeTciSample (data + p, n, s))
+                    {
+                        error = "could not decode sample " + std::to_string (out.sampleBlobs.size());
+                        return false;
+                    }
+                    out.samples.push_back (std::move (s));
+                }
+                else if (n < 9 || data[p] < 1 || data[p] > 8)
+                {
+                    error = "sample " + std::to_string (out.sampleBlobs.size()) + " is damaged";
                     return false;
                 }
-                out.samples.push_back (std::move (s));
             }
             else if (art != nullptr)
                 art->name.assign ((const char*) data + p, n);
@@ -178,13 +187,13 @@ bool readTci (const uint8_t* data, size_t size, TciInstrument& out, std::string&
         }
     }
 
-    if (out.samples.empty()) { error = "it has no samples"; return false; }
+    if (out.sampleBlobs.empty()) { error = "it has no samples"; return false; }
     // drop references to samples that aren't there, and empty layers / articulations
     for (auto& a : out.articulations)
     {
         for (auto& l : a.layers)
             l.samples.erase (std::remove_if (l.samples.begin(), l.samples.end(),
-                                             [&] (int i) { return i >= (int) out.samples.size(); }), l.samples.end());
+                                             [&] (int i) { return i >= out.numSamples(); }), l.samples.end());
         a.layers.erase (std::remove_if (a.layers.begin(), a.layers.end(), [] (const TciLayer& l) { return l.samples.empty(); }),
                         a.layers.end());
     }
@@ -195,7 +204,7 @@ bool readTci (const uint8_t* data, size_t size, TciInstrument& out, std::string&
         // no layer list: one layer with every sample as a round robin
         TciArticulation a;
         a.layers.emplace_back();
-        for (int i = 0; i < (int) out.samples.size(); ++i) a.layers.back().samples.push_back (i);
+        for (int i = 0; i < out.numSamples(); ++i) a.layers.back().samples.push_back (i);
         out.articulations.push_back (std::move (a));
     }
     for (auto& a : out.articulations)

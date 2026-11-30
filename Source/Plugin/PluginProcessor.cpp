@@ -1069,6 +1069,12 @@ void ThrumaProcessor::syncMixer (bool userChange)
             }
             else { mm.gain.store (1.0f); mm.pan.store (0.0f); mm.mute.store (false); mm.output.store (-1); }
         }
+        // the main mic's own mix only counts while the drum has extra mics (its strip is shown only then)
+        const bool hasMics = ! m.mics.empty();
+        s.main.gain.store (hasMics ? (m.mainVolumeDb <= -99.0f ? 0.0f : juce::Decibels::decibelsToGain (m.mainVolumeDb)) : 1.0f);
+        s.main.pan.store (hasMics ? m.mainPan : 0.0f);
+        s.main.mute.store (hasMics && m.mainMute);
+        s.main.output.store (hasMics ? m.mainOutput : -1);
         anySolo = anySolo || m.solo;
     }
     mixer.anySolo.store (anySolo);

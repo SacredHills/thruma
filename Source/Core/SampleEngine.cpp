@@ -236,7 +236,9 @@ void SampleEngine::render (float* const* outMain, int numChannelsMain, int n, co
         // where it plays: the main output, or the extra output its drum / pad is routed to (if that one is on)
         float* const* out = outMain;
         int numChannels = numChannelsMain;
-        const SlotMixer::Slot::Mic* micMix = mixed && v.mic >= 0 && v.mic < kMaxMics ? &mixer->slots[(size_t) v.instrument].mics[(size_t) v.mic] : nullptr;
+        const SlotMixer::Slot::Mic* micMix = ! mixed ? nullptr
+                                            : v.mic >= 0 && v.mic < kMaxMics ? &mixer->slots[(size_t) v.instrument].mics[(size_t) v.mic]
+                                                                             : &mixer->slots[(size_t) v.instrument].main;
         if (mixed && aux != nullptr)
         {
             int o = mixer->slots[(size_t) v.instrument].output.load (std::memory_order_relaxed);
@@ -257,7 +259,7 @@ void SampleEngine::render (float* const* outMain, int numChannelsMain, int n, co
             if (micMix != nullptr)
             {
                 g *= micMix->mute.load (std::memory_order_relaxed) ? 0.0f : micMix->gain.load (std::memory_order_relaxed);
-                panRaw = micMix->pan.load (std::memory_order_relaxed);
+                panRaw += micMix->pan.load (std::memory_order_relaxed);   // the drum's pan moves all its mics
             }
             const float pan = std::clamp (panRaw, -1.0f, 1.0f);
             if (numChannels == 1) tL = tR = g;
@@ -314,7 +316,7 @@ void SampleEngine::render (float* const* outMain, int numChannelsMain, int n, co
         if (mixed) peaks[(size_t) v.instrument] = std::max (peaks[(size_t) v.instrument], pk);
         if (micMix != nullptr && pk > 0.0f)
         {
-            auto& mm = mixer->slots[(size_t) v.instrument].mics[(size_t) v.mic].meter;
+            auto& mm = const_cast<std::atomic<float>&> (micMix->meter);
             if (pk > mm.load (std::memory_order_relaxed)) mm.store (pk, std::memory_order_relaxed);
         }
     }

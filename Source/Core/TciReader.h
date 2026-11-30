@@ -49,7 +49,9 @@ struct TciInstrument
 {
     int version = 0;
     double sampleRate = 44100.0;
-    std::vector<TciSample> samples;
+    std::vector<TciSample> samples;                       // empty when read without decoding
+    std::vector<std::pair<size_t, size_t>> sampleBlobs;   // each sample's bytes in the file (offset, size)
+    int numSamples() const { return (int) sampleBlobs.size(); }
     std::vector<TciArticulation> articulations;
 };
 
@@ -59,8 +61,9 @@ bool isTciData (const uint8_t* data, size_t size) noexcept;
 /** Number of samples the file says it holds (quick, no decoding); -1 if unknown. */
 int peekTciSampleCount (const uint8_t* data, size_t size) noexcept;
 
-/** Decode a whole .tci file. On failure returns false with a short reason in error. */
-bool readTci (const uint8_t* data, size_t size, TciInstrument& out, std::string& error);
+/** Read a .tci file. decodeSamples = false: only the layout and where each sample is (decode one later with
+    decodeTciSample on its sampleBlobs bytes). On failure returns false with a short reason in error. */
+bool readTci (const uint8_t* data, size_t size, TciInstrument& out, std::string& error, bool decodeSamples = true);
 
 /** Decode one sample item (the bytes after its tag and size). Exposed for tests. */
 bool decodeTciSample (const uint8_t* data, size_t size, TciSample& out);

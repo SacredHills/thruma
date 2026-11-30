@@ -4,6 +4,7 @@
 #include "../../Source/Plugin/UI/TrackerLane.h"
 #include "../../Source/Plugin/UI/SamplesPage.h"
 #include "../../Source/Plugin/UI/PlayerPage.h"
+#include "../../Source/Plugin/UI/MixerPage.h"
 #include "TciReader.h"
 #include "SampleEngine.h"
 #include <random>
@@ -792,6 +793,111 @@ int main()
         for (auto& g : km.getGroups()) km.removeGroup (g.id);
         KitManager k4; k4.fromVar (km.toVar());
         check (k4.getGroups().empty() && k4.getStripGroup ((int) Instrument::Tom1, 0) == 0, "groups: deleting every group is kept (no defaults come back)");
+    }
+
+    // ---- 3j) MIXER folders: a drum with mics is one strip until expanded; then its main mic and each mic get strips ----
+    {
+        std::unique_ptr<ThrumaProcessor> pf (dynamic_cast<ThrumaProcessor*> (createPluginFilter()));
+        auto& km = pf->getKitManager();
+        km.addMic ((int) Instrument::Snare, "Room");
+        km.addMic ((int) Instrument::Snare, "OH");
+        km.renameMic ((int) Instrument::Snare, 0, "Top");
+        auto countStrips = [] (juce::Component& c)
+        {
+            std::function<int (juce::Component&)> count = [&] (juce::Component& k)
+            {
+                int n = dynamic_cast<thruma::ui::MixerStrip*> (&k) != nullptr ? 1 : 0;
+                for (auto* ch : k.getChildren()) n += count (*ch);
+                return n;
+            };
+            return count (c);
+        };
+        thruma::ui::MixerPage page (*pf);
+        page.setSize (1000, 600);
+        const int collapsed = countStrips (page);
+        km.setExpanded ((int) Instrument::Snare, true);
+        page.rebuild();
+        const int expanded = countStrips (page);
+        check (collapsed == kNumInstruments && expanded == kNumInstruments + 3,
+               "MIXER: the snare with Top / Room / OH is one strip (" + juce::String (collapsed) + " strips); expanded it adds Top, Room, OH (" + juce::String (expanded) + ")");
+        // the main mic has its own level under the drum's
+        km.setMicMix ((int) Instrument::Snare, KitManager::kMainMicStrip, -12.0f, 0.2f, false);
+        km.setMix ((int) Instrument::Snare, -6.0f, 0.1f, false, false);
+        pf->syncMixer();
+        const auto& sm = pf->getMixer().slots[(size_t) Instrument::Snare];
+        check (std::abs (sm.main.gain.load() - 0.251f) < 0.01f && std::abs (sm.gain.load() - 0.501f) < 0.01f && std::abs (sm.main.pan.load() - 0.2f) < 1e-6f,
+               "MIXER: Top mic at -12 dB under the snare's -6 dB (each on its own fader)");
+        // a drum without mics: its main-mic mix doesn't apply
+        km.setMicMix ((int) Instrument::Kick, KitManager::kMainMicStrip, -20.0f, 0.0f, true);
+        pf->syncMixer();
+        check (pf->getMixer().slots[(size_t) Instrument::Kick].main.gain.load() == 1.0f && ! pf->getMixer().slots[(size_t) Instrument::Kick].main.mute.load(),
+               "MIXER: a drum without mics plays from its one strip");
+        // saved with the project
+        KitManager k2; k2.fromVar (km.toVar());
+        const auto sn = k2.getSlot ((int) Instrument::Snare);
+        check (sn.expanded && std::abs (sn.mainVolumeDb + 12.0f) < 1e-4f && std::abs (sn.mainPan - 0.2f) < 1e-6f, "MIXER: expanded state and the main mic's mix are saved");
+        // the main mic strip can be in a group with the other drums' main mics
+        const int closes = km.addGroup ("Close mics");
+        km.setStripGroup ((int) Instrument::Snare, KitManager::kMainMicStrip, closes);
+        km.setStripGroup ((int) Instrument::Ride, 0, closes);
+        km.setStripMix ((int) Instrument::Ride, 0, -3.0f, 0.0f, false, false, true);
+        check (std::abs (km.getSlot ((int) Instrument::Snare).mainVolumeDb + 15.0f) < 1e-4f, "MIXER: a main-mic strip follows its group (-12 -> -15 dB)");
+        // the audio: Top / Room levels apply to their voices, the drum's fader to all
+        km.assignFiles ((int) Instrument::Snare, { click });
+        km.assignFiles ((int) Instrument::Snare, { click }, 1);
+        km.assignFiles ((int) Instrument::Snare, { click }, 2);
+        km.setMix ((int) Instrument::Snare, 0.0f, 0.0f, false, false);
+        km.setMicMix ((int) Instrument::Snare, KitManager::kMainMicStrip, 0.0f, 0.0f, false);
+        km.setMicMix ((int) Instrument::Snare, 1, 0.0f, 0.0f, true);
+        km.setMicMix ((int) Instrument::Snare, 2, 0.0f, 0.0f, true);
+        pf->syncMixer();
+        auto kit = km.buildKit (48000.0);
+        SampleEngine eng; eng.prepare (48000.0); eng.setMixer (&pf->getMixer());
+        PlaybackSettings ps;
+        auto peakOf = [&]
+        {
+            eng.reset();
+            eng.trigger (*kit, 1, Instrument::Snare, 1.0f, 0, ps);
+            std::vector<float> L (4096, 0.0f), R (4096, 0.0f);
+            float* o[2] = { L.data(), R.data() };
+            eng.render (o, 2, 4096);
+            float pk = 0; for (auto v : L) pk = std::max (pk, std::abs (v));
+            return pk;
+        };
+        const float topOnly = peakOf();
+        km.setMicMix ((int) Instrument::Snare, 1, 0.0f, 0.0f, false);   // Room on too: same sample, so double
+        pf->syncMixer();
+        const float topRoom = peakOf();
+        km.setMix ((int) Instrument::Snare, -6.02f, 0.0f, false, false);  // the drum's fader halves both
+        pf->syncMixer();
+        const float half = peakOf();
+        check (topOnly > 0.05f && std::abs (topRoom / topOnly - 2.0f) < 0.02f && std::abs (half / topRoom - 0.5f) < 0.01f,
+               "MIXER: each mic strip sets its mic's level; the drum's fader moves all its mics");
+    }
+
+    // ---- benchmark (THRUMA_BENCH = folder of .tci files): how long a project with them takes to load ----
+    if (auto dir = juce::SystemStats::getEnvironmentVariable ("THRUMA_BENCH", {}); dir.isNotEmpty())
+    {
+        juce::Array<juce::File> tcis;
+        for (const auto& e : juce::RangedDirectoryIterator (juce::File (dir), false, "*.tci")) tcis.add (e.getFile());
+        std::unique_ptr<ThrumaProcessor> pb (dynamic_cast<ThrumaProcessor*> (createPluginFilter()));
+        PH phb; pb->setPlayHead (&phb); pb->prepareToPlay (48000.0, 512);
+        auto t0 = juce::Time::getMillisecondCounterHiRes();
+        juce::String e;
+        for (auto inst : { Instrument::Kick, Instrument::Snare, Instrument::Tom1, Instrument::Tom2 })
+            pb->getKitManager().loadSlotFiles ((int) inst, tcis, e);
+        std::printf ("BENCH load 4 drums x %d TCIs: %.1f s\n", tcis.size(), (juce::Time::getMillisecondCounterHiRes() - t0) / 1000.0);
+        t0 = juce::Time::getMillisecondCounterHiRes();
+        pb->rebuildKit (false);
+        std::printf ("BENCH build kit at 48k: %.1f s\n", (juce::Time::getMillisecondCounterHiRes() - t0) / 1000.0);
+        juce::MemoryBlock state;
+        pb->getStateInformation (state);
+        std::unique_ptr<ThrumaProcessor> pr (dynamic_cast<ThrumaProcessor*> (createPluginFilter()));
+        PH phr; pr->setPlayHead (&phr); pr->prepareToPlay (48000.0, 512);
+        t0 = juce::Time::getMillisecondCounterHiRes();
+        pr->setStateInformation (state.getData(), (int) state.getSize());
+        std::printf ("BENCH project restore (setStateInformation) at 48k: %.1f s\n", (juce::Time::getMillisecondCounterHiRes() - t0) / 1000.0);
+        std::fflush (stdout);
     }
 
     // ---- 4) instrument with the main input switched off (Studio One): both channels, sidechain as the drum ----

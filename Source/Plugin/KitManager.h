@@ -55,6 +55,12 @@ public:
         bool mute = false, solo = false;
         int output = 0;             // 0 = main, k = extra output k ("Out k+1")
         int group = 0;              // mixer group id (0 = none)
+        // the main mic's own mix, under the drum's (used when the drum has extra mics)
+        float mainVolumeDb = 0.0f, mainPan = 0.0f;
+        bool mainMute = false;
+        int mainOutput = -1;        // -1 = the drum's output
+        int mainGroup = 0;
+        bool expanded = false;      // MIXER shows the drum's mic strips
         bool isEmpty() const { for (auto& l : layers) if (! l.files.isEmpty()) return false; return true; }
     };
 
@@ -77,7 +83,9 @@ public:
     void setKitName (const juce::String& n);
 
     // --- editing helpers ---
-    // (mic: 0 = the drum's main mic, 1.. = its extra mics)
+    // (mic: 0 = the drum's main mic, 1.. = its extra mics.
+    //  Mixer strips: 0 = the drum itself (all its mics), kMainMicStrip = its main mic, k = extra mic k.)
+    static constexpr int kMainMicStrip = -1;
     /** Sort files into velocity layers by measured loudness (round-robin groups of similar level). */
     void assignFiles (int instrument, const juce::Array<juce::File>& files, int mic = 0);
     void addFilesToLayer (int instrument, int layer, const juce::Array<juce::File>& files, int mic = 0);
@@ -117,8 +125,11 @@ public:
     void removeMic (int instrument, int mic);
     /** mic 0 names the main mic. */
     void renameMic (int instrument, int mic, const juce::String& name);
+    /** mic: 1.. extra mic, kMainMicStrip = the main mic. */
     void setMicMix (int instrument, int mic, float volumeDb, float pan, bool mute);
     void setMicOutput (int instrument, int mic, int output);
+    /** MIXER: show the drum's mic strips (saved with the project). */
+    void setExpanded (int instrument, bool expanded);
     /** Load a .tde / .tci / audio files into a mic of a drum (mic -1 = a new mic named after the file). Returns the mic, -1 on error. */
     int loadMicFiles (int instrument, int mic, const juce::Array<juce::File>& files, juce::String& error);
     /** The mic word in a file name ("Kick 1 - Mixed - Room - Hit" -> "Room"), empty if none; 'groupKey' = the name
@@ -145,6 +156,9 @@ public:
     SamplePtr loadSample (const juce::File& f);
     /** Load (cached) a file converted to the playback rate. */
     SamplePtr playbackSample (const juce::File& f, double rate);
+    /** Decode (rate 0) or prepare at a playback rate several files at once, on several CPU cores; results are cached
+        (and put in 'out' when given). */
+    void loadInParallel (const juce::Array<juce::File>& files, double rate, std::map<juce::String, SamplePtr>* out = nullptr);
     /** Build an immutable kit at the given playback rate. Missing files are listed, not fatal. */
     std::unique_ptr<Kit> buildKit (double playbackRate, juce::StringArray* missing = nullptr);
 
@@ -216,12 +230,12 @@ private:
     bool readTciLayers (const juce::File& tci, std::vector<LayerModel>& layers, juce::String& error);
     /** The contents of a .tde as a slot (layers, mics, round robin; samples "<tde>/samples/..."; no kit change). */
     bool readTdeSlot (const juce::File& tde, SlotModel& out, juce::String& error);
-    // the last decoded .tci (its samples are read one after another while a drum loads); freed after loading
+    // where each sample of a .tci is (a few KB per file; samples are decoded one at a time from the file)
     struct TciCache;
-    std::shared_ptr<TciCache> tciCache;
+    std::map<juce::String, std::shared_ptr<TciCache>> tciIndex;
     std::mutex tciMutex;
     std::shared_ptr<TciCache> getTci (const juce::File& tci, juce::String& error);
-    void releaseTciCache() { std::lock_guard<std::mutex> l (tciMutex); tciCache.reset(); }
+    void releaseTciCache() {}   // the index is small; kept
     static juce::Time sampleTime (const juce::File& f);
     juce::String kitName { "Untitled Kit" };
     std::vector<MixGroup> groups;

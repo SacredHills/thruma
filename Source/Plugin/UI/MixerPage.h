@@ -11,7 +11,8 @@ namespace thruma::ui
 class MixerStrip : public juce::Component
 {
 public:
-    /** mic 0: the drum / pad itself (its controls act on all its mics); mic k: its extra mic k. */
+    /** mic 0: the drum / pad itself (its controls act on all its mics); KitManager::kMainMicStrip: its main mic;
+        mic k: its extra mic k. */
     MixerStrip (ThrumaProcessor& p, int slot, int mic = 0);
     void paint (juce::Graphics&) override;
     void resized() override;
@@ -19,7 +20,7 @@ public:
     void refreshMix();              // only the volume / pan / mute / solo (a group member moved)
     void refreshGroups();           // the group list or this strip's group changed
     void tick (float peak, float hit);
-    std::function<void()> onGroupMoved, onGroupsChanged;
+    std::function<void()> onGroupMoved, onGroupsChanged, onExpand;
     int getSlot() const { return slot; }
     int getMic() const { return mic; }
 
@@ -33,6 +34,7 @@ private:
     juce::TextButton mute { "M" }, solo { "S" };
     juce::Label panValue, dbValue;   // click to type
     juce::ComboBox output, groupBox;
+    juce::TextButton expandBtn;     // drum strips with mics: show / hide them
     std::vector<int> groupIds;      // combo item k + 2 -> group id
     juce::Colour groupColour;
 public:
@@ -45,6 +47,7 @@ private:
 class MixerPage : public juce::Component, private juce::Timer
 {
 public:
+    void rebuild();
     explicit MixerPage (ThrumaProcessor& p);
     void resized() override;
     void paint (juce::Graphics&) override;
@@ -52,7 +55,6 @@ public:
 
 private:
     void timerCallback() override;
-    void rebuild();
     ThrumaProcessor& proc;
     juce::Viewport viewport;
     juce::Component holder;

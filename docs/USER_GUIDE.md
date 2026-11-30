@@ -144,7 +144,7 @@ A channel strip for every drum and pad: **volume** fader (−inf to +12 dB), **p
 
 - **Type a value:** click the pan number under the knob and type `L30`, `R15`, `C`, or a number from −100 (left) to 100 (right). Click the dB number under the fader and type a level such as `-6` (or `-inf`).
 - **Strip order** follows the kit: Crash 2 sits right after Crash.
-- **Mics:** a drum with mics gets a strip per mic right after its own (Kick In, Kick OH, Kick Room). A mic strip has its own volume, pan, mute and output. Its output box says **Drum** when it follows the drum's output; pick Out 3 for all your room mics to mix them on one DAW channel. The drum's own strip is the drum's master: its volume, mute and solo act on all its mics; its pan and output are the main mic's.
+- **Drums with mics fold into one strip.** A drum that has mics (In, Room, OH…) shows as **one strip for the whole drum**: its volume, pan, mute, solo and output act on all its mics together. Click **+ N mics** under its name to unfold it: a strip for each mic appears next to it (the main mic too), each with its own volume, pan, mute and output, so you can set the close mic against the room. Click **- N mics** to fold it again. Every drum starts folded; the folded / unfolded state is saved with the project. A mic's pan adds to the drum's, and its output box says **Drum** when it plays wherever the drum plays (or pick Out 3 for all the room mics, say).
 
 ### Groups
 

@@ -372,6 +372,54 @@ int main (int argc, char** argv)
         inst->setPlayHead (nullptr);
     }
 
+    // --- the DAW turns the extra outputs on (one at a time, then all), editor open, audio running in between ---
+    {
+        auto inst = vst3.createInstanceFromDescription (desc, 48000.0, 512, err);
+        TestPlayHead ph;
+        inst->setPlayHead (&ph);
+        // as an instrument: no main input (Studio One), side-chain off
+        auto layout = inst->getBusesLayout();
+        layout.inputBuses.getReference (0) = juce::AudioChannelSet::disabled();
+        check (inst->setBusesLayout (layout), "instrument layout (no main input) accepted");
+        inst->prepareToPlay (48000.0, 512);
+        std::unique_ptr<juce::AudioProcessorEditor> ed (testEditor && inst->hasEditor() ? inst->createEditorAndMakeActive() : nullptr);
+        if (ed != nullptr) juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
+        double worst = 0.0;
+        int stepWorst = 0;
+        bool allOk = true, audible = true;
+        const int numOut = inst->getBusCount (false);
+        for (int k = 1; k < numOut; ++k)
+        {
+            const auto t0 = juce::Time::getMillisecondCounterHiRes();
+            inst->releaseResources();
+            auto l = inst->getBusesLayout();
+            for (int j = 1; j <= k; ++j) l.outputBuses.getReference (j) = juce::AudioChannelSet::stereo();
+            allOk = allOk && inst->setBusesLayout (l);
+            inst->prepareToPlay (48000.0, 512);
+            juce::AudioBuffer<float> buf (juce::jmax (inst->getTotalNumInputChannels(), inst->getTotalNumOutputChannels()), 512);
+            juce::MidiBuffer midi;
+            bool finite = true;
+            for (int b = 0; b < 20; ++b)
+            {
+                buf.clear(); midi.clear();
+                if (b % 5 == 0) midi.addEvent (juce::MidiMessage::noteOn (10, 38, (juce::uint8) 110), 0);
+                inst->processBlock (buf, midi);
+                for (int c = 0; c < buf.getNumChannels(); ++c)
+                    for (int i = 0; i < 512; ++i) finite = finite && std::isfinite (buf.getSample (c, i));
+            }
+            audible = audible && finite;   // (no samples loaded here: what matters is that it keeps running cleanly)
+            if (ed != nullptr) juce::MessageManager::getInstance()->runDispatchLoopUntil (60);   // the editor sees the new outputs
+            const double dt = juce::Time::getMillisecondCounterHiRes() - t0 - (ed != nullptr ? 60.0 : 0.0);
+            if (dt > worst) { worst = dt; stepWorst = k; }
+        }
+        check (allOk && audible && inst->getTotalNumOutputChannels() == 2 * numOut,
+               "DAW turns on all " + juce::String (numOut - 1) + " extra outputs one by one (" + juce::String (inst->getTotalNumOutputChannels()) + " channels), keeps processing cleanly");
+        check (worst < 2000.0, "  each output switch takes " + juce::String (worst, 0) + " ms at most (Out " + juce::String (stepWorst + 1) + ")");
+        ed.reset();
+        inst->releaseResources();
+        inst->setPlayHead (nullptr);
+    }
+
     // --- editor ---
     if (testEditor && plugin->hasEditor())
     {

@@ -84,6 +84,8 @@ private:
     ThrumaProcessor& proc;
     int selectedInstrument = (int) Instrument::Snare;
     int selectedMic = 0;
+    juce::TextButton learnBtn { "Learn" };
+    juce::uint32 seenLearnCount = 0;
     juce::Label micLabel;
     juce::ComboBox micBox;
     juce::TextButton addMicBtn { "Add Mic..." }, renameMicBtn { "Rename" }, removeMicBtn { "Remove Mic" };

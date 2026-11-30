@@ -255,6 +255,15 @@ void ThrumaProcessor::timerCallback()
     // hosts that pause plugins on a silent track (RAVENYR): Thruma makes sound of its own with imported audio or
     // a MIDI file, so keep the track running
     if (previewPlaying.load() || previewMode.load() || getMidiFileNoteCount() > 0) hostBridge.keepAwake();
+    if (const int n = learnedNote.exchange (-1); n >= 0 && learnTarget >= 0)
+    {
+        kitManager.setMidiNoteSwapping (learnTarget, n);
+        lastLearnedSlot = learnTarget;
+        lastLearnedNote = n;
+        learnTarget = -1;
+        ++learnCount;
+        runKitJob ({}, {});   // the audio kit picks up the new note
+    }
     if (stateChanged.exchange (false))
         updateHostDisplay (juce::AudioProcessor::ChangeDetails().withNonParameterStateChanged (true));
 
@@ -681,9 +690,17 @@ void ThrumaProcessor::processChunk (juce::AudioBuffer<float>& buffer, int start,
     {
         if (meta.samplePosition < start || meta.samplePosition >= start + n) continue;
         const auto msg = meta.getMessage();
+        if (msg.isNoteOn() && learnArmed.exchange (false))
+        {
+            learnedNote.store (msg.getNoteNumber());   // learning: this note becomes the drum's (it doesn't play)
+            continue;
+        }
         if (msg.isNoteOn() && kit != nullptr && numMidi < (int) midiTriggers.size())
         {
             const int slot = kit->findInstrumentForNote (msg.getNoteNumber());
+            midiInMonitor.note.store (msg.getNoteNumber(), std::memory_order_relaxed);
+            midiInMonitor.slot.store (slot, std::memory_order_relaxed);
+            midiInMonitor.count.fetch_add (1, std::memory_order_release);
             if (slot >= 0)
                 midiTriggers[(size_t) numMidi++] = { meta.samplePosition - start, slot, msg.getFloatVelocity() };
         }

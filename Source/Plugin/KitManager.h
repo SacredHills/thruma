@@ -95,6 +95,8 @@ public:
     /** Add an empty extra mic; returns its number (1..) or -1 when the drum has kMaxMics already. */
     int addMic (int instrument, const juce::String& name);
     void removeMic (int instrument, int mic);
+    /** Put a drum / pad on a MIDI note; whoever had that note takes this one's old note (no two share a key). */
+    void setMidiNoteSwapping (int slot, int note);
     /** mic 0 names the main mic. */
     void renameMic (int instrument, int mic, const juce::String& name);
     /** mic: 1.. extra mic, kMainMicStrip = the main mic. */

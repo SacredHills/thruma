@@ -258,12 +258,19 @@ SamplesPage::SamplesPage (ThrumaProcessor& p) : proc (p)
     midiNote.setRange (0, 127, 1);
     midiNote.onValueChange = [this]
     {
-        auto s = proc.getKitManager().getSlot (selectedInstrument);
-        s.midiNote = (int) midiNote.getValue();
-        proc.getKitManager().setSlot (selectedInstrument, s);
+        // whoever had that note takes this drum's old one (two drums on one note: only the first would play)
+        proc.getKitManager().setMidiNoteSwapping (selectedInstrument, (int) midiNote.getValue());
         proc.rebuildKit();
+        refreshNow();
     };
     addAndMakeVisible (midiNote);
+    learnBtn.setTooltip ("Learn: click, then hit a pad or key - this drum takes the note that comes in");
+    learnBtn.onClick = [this]
+    {
+        if (proc.getMidiLearnSlot() == selectedInstrument) proc.cancelMidiLearn();
+        else proc.startMidiLearn (selectedInstrument);
+    };
+    addAndMakeVisible (learnBtn);
     rrMode.addItem ("Round robin", 1);
     rrMode.addItem ("Random", 2);
     rrMode.setTooltip ("How samples within a velocity layer alternate.");
@@ -454,6 +461,19 @@ void SamplesPage::selectSlot (int slot)
 void SamplesPage::timerCallback()
 {
     if (! isVisible()) return;   // the hidden tab skips the work
+    // MIDI learn: the button shows it's waiting; a learned note shows up in the note box
+    {
+        const bool learning = proc.getMidiLearnSlot() == selectedInstrument;
+        learnBtn.setButtonText (learning ? "Hit..." : "Learn");
+        learnBtn.setToggleState (learning, juce::dontSendNotification);
+        if (const auto lc = proc.getLearnCount(); lc != seenLearnCount)
+        {
+            seenLearnCount = lc;
+            const auto [ls, ln] = proc.getLastLearned();
+            hint.setText (proc.getKitManager().getSlotName (ls) + " is now on MIDI note " + juce::String (ln), juce::dontSendNotification);
+            refreshNow();
+        }
+    }
     bool listDirty = false;
     const auto& hm = proc.getHitMonitor();
     for (int i = 0; i < kNumKitSlots; ++i)
@@ -534,7 +554,9 @@ void SamplesPage::resized()
     auto second = d.removeFromTop (28);
     midiLabel.setBounds (second.removeFromLeft (70));
     midiNote.setBounds (second.removeFromLeft (100));
-    second.removeFromLeft (16);
+    second.removeFromLeft (6);
+    learnBtn.setBounds (second.removeFromLeft (64));
+    second.removeFromLeft (12);
     rrMode.setBounds (second.removeFromLeft (140));
     d.removeFromTop (8);
     auto third = d.removeFromTop (28);

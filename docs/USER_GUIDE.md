@@ -138,6 +138,14 @@ The kit as a picture, like a drum sampler.
 - **Two crashes:** the left one is **Crash** (MIDI 49), the right one **Crash 2** (MIDI 57). Kit folders with files named "Crash 2" / "Crash_B" / "Right Crash" load onto Crash 2.
 - **Pads:** kit sounds that are not one of the drums (cowbell, tambourine, stacks, FX...) go on the pads under the picture, up to 32; more rows appear as you add them. **Import Kit Folder…** puts them there automatically, named after their folder or file, each with its own MIDI note. Click **+ Pad** to load a sound onto a new pad; right-click a pad to rename or remove it (the pads after it move up).
 
+### MIDI notes
+
+Every drum and pad plays from one MIDI note (shown on pads as "MIDI 38"; right-click a drum > **MIDI note** to change it). A note is never on two drums: if you pick one that another drum has, they swap.
+
+- **Learn:** right-click a drum > **Learn MIDI note**, then hit the pad / key (or play the note from your DAW). The drum takes the note that comes in. The drum blinks while it waits; choose **Cancel MIDI learn** to stop. On SAMPLES the **Learn** button next to the note box does the same.
+- **MIDI in** (under the kit name) shows the last note Thruma received and the drum it played, or **no drum on this note**. Use it to see what your DAW or e-kit actually sends.
+- **RAVENYR's drum editor** sends fixed General MIDI notes (Kick 36, Snare 38, Closed hat 42, Pedal hat 44, Open hat 46, toms 50 / 47 / 45 / 41, Crash 49, Ride 51…). If you move a drum in Thruma to another note, that lane no longer reaches it; Learn from the lane (play it) to match them again.
+
 ## MIXER
 
 A channel strip for every drum and pad: **volume** fader (−inf to +12 dB), **pan** knob, **M**ute, **S**olo and a level meter. Double-click a fader or knob to reset it; **Reset Mixer** resets everything. Changes apply instantly, also to cymbals that are still ringing, and are saved with the kit (and the project).

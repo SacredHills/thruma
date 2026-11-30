@@ -63,6 +63,11 @@ PlayerPage::PlayerPage (ThrumaProcessor& p) : proc (p)
     kitLabel.setColour (juce::Label::textColourId, colours::text);
     kitLabel.setTooltip ("Click a drum to play it | Right-click to load samples | Drop audio files or a folder on a drum | Drums light up when hit");
     for (auto* c : { (juce::Component*) &importKitBtn, (juce::Component*) &loadKitBtn, (juce::Component*) &kitLabel }) addAndMakeVisible (c);
+    midiInLabel.setFont (juce::FontOptions (12.0f));
+    midiInLabel.setTooltip ("The last MIDI note Thruma received and the drum it played. Right-click a drum > Learn MIDI note to put it "
+                            "on the note your DAW or kit sends.");
+    midiInLabel.setInterceptsMouseClicks (false, false);
+    addAndMakeVisible (midiInLabel);
 
     for (int i = 0; i < kNumKitSlots; ++i) seen[(size_t) i] = proc.getHitMonitor().slots[(size_t) i].count.load();
     startTimerHz (40);
@@ -75,6 +80,7 @@ void PlayerPage::resized()
     top.removeFromRight (8);
     importKitBtn.setBounds (top.removeFromRight (160));
     kitLabel.setBounds (top);
+    midiInLabel.setBounds (getLocalBounds().removeFromTop (70).removeFromBottom (24).reduced (14, 0));
 }
 
 int PlayerPage::numPadTiles() const
@@ -251,7 +257,49 @@ void PlayerPage::timerCallback()
     }
     const auto name = proc.getKitManager().getKitName();
     if (kitLabel.getText() != name) kitLabel.setText (name, juce::dontSendNotification);
+    updateMidiInLabel (false);
+    if (proc.getMidiLearnSlot() >= 0) { learnBlink = (learnBlink + 1) % 30; dirty = true; }
+    else if (learnBlink != 0) { learnBlink = 0; dirty = true; }
     if (dirty) repaint();
+}
+
+void PlayerPage::updateMidiInLabel (bool force)
+{
+    auto& km = proc.getKitManager();
+    const auto& mi = proc.getMidiInMonitor();
+    const auto count = mi.count.load (std::memory_order_acquire);
+    const int learning = proc.getMidiLearnSlot();
+    const auto learned = proc.getLearnCount();
+    if (! force && count == seenMidiIn && learning == shownLearning && learned == seenLearn) return;
+    seenMidiIn = count;
+    shownLearning = learning;
+    juce::String t;
+    juce::Colour c = colours::textDim;
+    auto noteName = [] (int n) { return juce::String (n) + " (" + juce::MidiMessage::getMidiNoteName (n, true, true, 3) + ")"; };
+    if (learning >= 0)
+    {
+        t = "Learning: hit a pad or key for " + km.getSlotName (learning) + "...";
+        c = colours::trigger;
+    }
+    else if (learned != seenLearn)
+    {
+        seenLearn = learned;
+        const auto [s, n] = proc.getLastLearned();
+        t = km.getSlotName (s) + " is now on MIDI note " + noteName (n);
+        c = colours::accent;
+    }
+    else if (count > 0)
+    {
+        const int n = mi.note.load(), s = mi.slot.load();
+        t = "MIDI in: note " + noteName (n) + (s >= 0 ? "  ->  " + km.getSlotName (s) : juce::String ("  ->  no drum on this note"));
+        c = s >= 0 ? colours::text : colours::trigger;
+    }
+    else if (force) t = {};
+    else return;
+    midiInLabel.setText (t, juce::dontSendNotification);
+    midiInLabel.setColour (juce::Label::textColourId, c);
+    midiInLabel.setFont (juce::FontOptions (learning >= 0 ? 14.0f : 12.0f, learning >= 0 ? juce::Font::bold : juce::Font::plain));
+    seenLearn = learned;
 }
 
 void PlayerPage::paint (juce::Graphics& g)
@@ -281,7 +329,7 @@ void PlayerPage::paint (juce::Graphics& g)
             g.setOpacity (0.275f * gl);
             g.drawImage (m.lit, toScreen (m.area));
         }
-        if (slot == dropSlot)
+        if (slot == dropSlot || (slot == proc.getMidiLearnSlot() && learnBlink < 15))   // dropping files / waiting for a note
         {
             g.setOpacity (0.35f);
             g.drawImage (m.lit, toScreen (m.area));
@@ -323,7 +371,10 @@ void PlayerPage::paint (juce::Graphics& g)
         g.drawFittedText (km.getSlotName (slot), b.reduced (8.0f, 6.0f).withTrimmedBottom (16.0f).toNearestInt(), juce::Justification::centred, 2);
         g.setColour (colours::textDim);
         g.setFont (juce::FontOptions (11.0f));
-        g.drawText (m.midiNote >= 0 ? "MIDI " + juce::String (m.midiNote) : juce::String(), b.reduced (6.0f).removeFromBottom (14.0f), juce::Justification::centred);
+        if (slot == proc.getMidiLearnSlot()) g.setColour (colours::trigger);
+        g.drawText (slot == proc.getMidiLearnSlot() ? juce::String ("hit a pad / key...")
+                                                    : m.midiNote >= 0 ? "MIDI " + juce::String (m.midiNote) : juce::String(),
+                    b.reduced (6.0f).removeFromBottom (14.0f), juce::Justification::centred);
     }
 
 }
@@ -388,8 +439,10 @@ juce::PopupMenu PlayerPage::buildMenu (int slot, std::vector<juce::File>& fileId
         }
         notes.addSeparator();
         notes.addItem (999, "Other note...");
+        notes.addItem (998, proc.getMidiLearnSlot() == slot ? "Cancel learning" : "Learn (hit a pad or key)");
         menu.addSubMenu ("MIDI note: " + (m.midiNote >= 0 ? juce::MidiMessage::getMidiNoteName (m.midiNote, true, true, 3) + " (" + juce::String (m.midiNote) + ")" : juce::String ("none")), notes);
     }
+    menu.addItem (998, proc.getMidiLearnSlot() == slot ? "Cancel MIDI learn" : "Learn MIDI note (then hit a pad or key)");
     menu.addItem (4, "Edit layers in SAMPLES...");
     if (! isPadSlot (slot)) menu.addItem (5, "Track this drum on REPLACE");
     else menu.addItem (6, "Rename pad...");
@@ -445,6 +498,12 @@ void PlayerPage::showBuiltMenu (juce::PopupMenu& menu, int slot, std::vector<juc
         else if (r == 8) self.chooseTde (slot, false);
         else if (r == 9) self.chooseTde (slot, true);
         else if (r >= 1000 && r <= 1127) self.setMidiNote (slot, r - 1000);
+        else if (r == 998)
+        {
+            if (self.proc.getMidiLearnSlot() == slot) self.proc.cancelMidiLearn();
+            else self.proc.startMidiLearn (slot);
+            self.updateMidiInLabel (true);
+        }
         else if (r == 999)
         {
             auto* w = new juce::AlertWindow ("MIDI note for " + kitm.getSlotName (slot), "Note number (0 - 127)", juce::MessageBoxIconType::NoIcon, &self);
@@ -502,19 +561,8 @@ void PlayerPage::loadTde (int slot, const juce::Array<juce::File>& files)
 
 void PlayerPage::setMidiNote (int slot, int note)
 {
-    auto& km = proc.getKitManager();
-    auto mine = km.getSlot (slot);
-    const int old = mine.midiNote;
     // a drum or pad already on that note takes this one's old note, so no two play from the same key
-    for (int other = 0; other < kNumKitSlots; ++other)
-        if (other != slot && km.getSlot (other).midiNote == note)
-        {
-            auto o = km.getSlot (other);
-            o.midiNote = old;
-            km.setSlot (other, o);
-        }
-    mine.midiNote = note;
-    km.setSlot (slot, mine);
+    proc.getKitManager().setMidiNoteSwapping (slot, note);
     kitEdited();
 }
 

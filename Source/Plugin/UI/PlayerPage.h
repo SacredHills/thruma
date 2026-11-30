@@ -68,7 +68,10 @@ private:
     std::array<uint32_t, kNumKitSlots> seen {};
     int hover = -1, dropSlot = -1;
     juce::TextButton importKitBtn { "Import Kit Folder..." }, loadKitBtn { "Load Kit..." };
-    juce::Label kitLabel;
+    juce::Label kitLabel, midiInLabel;
+    juce::uint32 seenMidiIn = 0, seenLearn = 0;
+    int shownLearning = -2, learnBlink = 0;
+    void updateMidiInLabel (bool force);
     std::unique_ptr<juce::FileChooser> chooser;
 };
 

@@ -1318,6 +1318,81 @@ int main()
         check (hm.slots[(size_t) Instrument::Crash2].count.load() == c2 + 1, "MIDI note 57 plays Crash 2");
     }
 
+    // ---- 5d2) changing a drum's MIDI note (right-click > MIDI note) and playing the new note ----
+    {
+        std::unique_ptr<ThrumaProcessor> pn (dynamic_cast<ThrumaProcessor*> (createPluginFilter()));
+        PH phn; phn.playing = true; pn->setPlayHead (&phn); pn->prepareToPlay (48000.0, 512);
+        auto& km = pn->getKitManager();
+        km.assignFiles ((int) Instrument::Snare, { click });
+        km.assignFiles ((int) Instrument::Kick, { click });
+        pn->rebuildKit(); pump (100);
+        const auto& hm = pn->getHitMonitor();
+        auto play = [&] (int note)
+        {
+            juce::AudioBuffer<float> buf (2, 512); juce::MidiBuffer midi;
+            buf.clear();
+            midi.addEvent (juce::MidiMessage::noteOn (10, note, (juce::uint8) 100), 10);
+            const auto sn = hm.slots[(size_t) Instrument::Snare].count.load(), kk = hm.slots[(size_t) Instrument::Kick].count.load();
+            float pk = 0;
+            for (int blk = 0; blk < 4; ++blk) { pn->processBlock (buf, midi); pk = std::max (pk, buf.getMagnitude (0, 512)); buf.clear(); midi.clear(); }
+            for (int blk = 0; blk < 30; ++blk) { pn->processBlock (buf, midi); buf.clear(); }
+            return std::make_tuple (hm.slots[(size_t) Instrument::Snare].count.load() - sn, hm.slots[(size_t) Instrument::Kick].count.load() - kk, pk);
+        };
+        // what PlayerPage::setMidiNote does: swap with whoever has the note, then rebuild the kit in the background
+        auto setNote = [&] (int slot, int note)
+        {
+            auto mine = km.getSlot (slot);
+            const int old = mine.midiNote;
+            for (int other = 0; other < kNumKitSlots; ++other)
+                if (other != slot && km.getSlot (other).midiNote == note) { auto o = km.getSlot (other); o.midiNote = old; km.setSlot (other, o); }
+            mine.midiNote = note;
+            km.setSlot (slot, mine);
+            pn->runKitJob ({}, {});
+            for (int i = 0; i < 100 && pn->isLoadingKit(); ++i) pump (20);
+        };
+        const auto [a1, b1, p1] = play (38);
+        setNote ((int) Instrument::Snare, 41);   // a free note
+        const auto [a2, b2, p2] = play (41);
+        const auto [a3, b3, p3] = play (38);
+        check (a1 == 1 && a2 == 1 && p2 > 0.1f && a3 == 0, "snare moved from note 38 to 41: 41 plays it (" + juce::String (a2) + " hits, peak " + juce::String (p2, 2) + "), 38 no longer");
+        setNote ((int) Instrument::Snare, 36);   // the kick's note: they swap
+        const auto [a4, b4, p4] = play (36);
+        const auto [a5, b5, p5] = play (41);
+        check (a4 == 1 && b4 == 0 && b5 == 1, "snare onto the kick's note 36: 36 plays the snare, the kick moved to 41");
+
+        // SAMPLES' note box and Learn both swap: a note is never on two drums
+        km.setMidiNoteSwapping ((int) Instrument::Kick, 36);
+        int onSnareKick = 0;
+        for (int i = 0; i < kNumKitSlots; ++i) onSnareKick += km.getSlot (i).midiNote == 36 ? 1 : 0;
+        check (onSnareKick == 1 && km.getSlot ((int) Instrument::Snare).midiNote == 41, "note change swaps (one drum per note)");
+        pn->runKitJob ({}, {});
+        for (int i = 0; i < 100 && pn->isLoadingKit(); ++i) pump (20);
+
+        // MIDI learn: the next note is the drum's (and doesn't play); a taken note swaps
+        pn->startMidiLearn ((int) Instrument::Snare);
+        check (pn->getMidiLearnSlot() == (int) Instrument::Snare, "learn: waiting for a note");
+        const auto [l1, l2, l3] = play (52);
+        for (int i = 0; i < 50 && (pn->getLearnCount() == 0 || pn->isLoadingKit()); ++i) pump (20);
+        check (l1 == 0 && km.getSlot ((int) Instrument::Snare).midiNote == 52 && pn->getMidiLearnSlot() < 0 && pn->getLearnCount() == 1,
+               "learn: hitting note 52 puts the snare on 52 (that hit doesn't play)");
+        const auto [m1, m2, m3] = play (52);
+        check (m1 == 1, "learn: note 52 now plays the snare");
+        pn->startMidiLearn ((int) Instrument::Snare);
+        play (36);   // the kick's note
+        for (int i = 0; i < 50 && (pn->getLearnCount() < 2 || pn->isLoadingKit()); ++i) pump (20);
+        check (km.getSlot ((int) Instrument::Snare).midiNote == 36 && km.getSlot ((int) Instrument::Kick).midiNote == 52, "learn: a taken note swaps (kick onto 52)");
+        pn->startMidiLearn ((int) Instrument::Kick);
+        pn->cancelMidiLearn();
+        const auto [c1, c2, c3] = play (52);
+        check (pn->getMidiLearnSlot() < 0 && c2 == 1, "learn: cancelled, notes play normally");
+        // MIDI in monitor: last note and where it went
+        play (40);
+        const auto& mi = pn->getMidiInMonitor();
+        check (mi.note.load() == 40 && mi.slot.load() == -1, "MIDI in shows note 40 -> no drum");
+        play (36);
+        check (mi.note.load() == 36 && mi.slot.load() == (int) Instrument::Snare, "MIDI in shows note 36 -> Snare");
+    }
+
     // ---- 5e) MIDI drives the kit: no audio replacing at the same time ----
     {
         std::unique_ptr<ThrumaProcessor> pm (dynamic_cast<ThrumaProcessor*> (createPluginFilter()));

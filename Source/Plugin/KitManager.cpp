@@ -202,6 +202,16 @@ void KitManager::autoDistributeVelocities (int inst, int mic)
     }
 }
 
+void KitManager::setMidiNoteSwapping (int slot, int note)
+{
+    std::lock_guard<std::recursive_mutex> l (mutex);
+    if (slot < 0 || slot >= kNumKitSlots || note < 0 || note > 127) return;
+    const int old = slots[(size_t) slot].midiNote;
+    for (int other = 0; other < kNumKitSlots; ++other)
+        if (other != slot && slots[(size_t) other].midiNote == note) slots[(size_t) other].midiNote = old;
+    slots[(size_t) slot].midiNote = note;
+}
+
 int KitManager::addMic (int inst, const juce::String& name)
 {
     std::lock_guard<std::recursive_mutex> l (mutex);

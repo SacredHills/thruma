@@ -139,7 +139,8 @@ int main (int argc, char** argv)
                 });
                 juce::Thread::sleep (300);
             }
-            if (p == (s.length * 7 / 10) / 256 * 256) { tp->auditionSlot (thruma::kNumInstruments, 0.9f); tp->auditionSlot ((int) thruma::Instrument::Kick, 0.9f); snap ("PLAYER", "player.png"); }
+            if (p == (s.length * 7 / 10) / 256 * 256) { tp->auditionSlot (thruma::kNumInstruments, 0.9f); tp->auditionSlot ((int) thruma::Instrument::Kick, 0.9f); snap ("PLAYER", "player.png");
+                tp->startMidiLearn ((int) thruma::Instrument::Snare); juce::Thread::sleep (250); snap ({}, "player_learn.png"); tp->cancelMidiLearn(); }
             if (p == (s.length * 8 / 10) / 256 * 256)
             {
                 snap ("SAMPLES", "samples.png");

@@ -85,6 +85,18 @@ public:
         then the kit is rebuilt; onDone runs on the message thread. Jobs run one after another. */
     void runKitJob (std::function<void (KitManager&)> job, std::function<void()> onDone = {});
     bool isLoadingKit() const { return pendingKitJobs.load() > 0; }
+
+    // --- MIDI learn: the next note that comes in becomes this drum's note ---
+    void startMidiLearn (int slot) { learnTarget = slot; learnArmed.store (slot >= 0); }
+    void cancelMidiLearn() { learnArmed.store (false); learnTarget = -1; }
+    /** The drum waiting for a note, or -1. */
+    int getMidiLearnSlot() const { return learnArmed.load() ? learnTarget : -1; }
+    /** Counts finished learns (the UI shows the result when it changes); the last one's drum and note. */
+    juce::uint32 getLearnCount() const { return learnCount; }
+    std::pair<int, int> getLastLearned() const { return { lastLearnedSlot, lastLearnedNote }; }
+    /** The last MIDI note that came in, the drum it played (-1 = none on that note), and a running count. */
+    struct MidiInMonitor { std::atomic<int> note { -1 }, slot { -1 }; std::atomic<juce::uint32> count { 0 }; };
+    const MidiInMonitor& getMidiInMonitor() const { return midiInMonitor; }
     juce::StringArray getMissingSampleFiles() const { return missingFiles; }
     double getCurrentSampleRate() const { return currentRate; }
 
@@ -331,6 +343,11 @@ private:
     std::unique_ptr<juce::ThreadPool> workers;
     std::unique_ptr<juce::ThreadPool> kitLoader;   // one job at a time
     std::atomic<int> pendingKitJobs { 0 };
+    std::atomic<bool> learnArmed { false };
+    std::atomic<int> learnedNote { -1 };     // audio thread -> timer
+    int learnTarget = -1, lastLearnedSlot = -1, lastLearnedNote = -1;   // message thread
+    juce::uint32 learnCount = 0;
+    MidiInMonitor midiInMonitor;
 
     HostBridge hostBridge;
     OfflineSource offlineSource = OfflineSource::None;

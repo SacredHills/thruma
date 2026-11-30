@@ -275,7 +275,7 @@ void PlayerPage::updateMidiInLabel (bool force)
     shownLearning = learning;
     juce::String t;
     juce::Colour c = colours::textDim;
-    auto noteName = [] (int n) { return juce::String (n) + " (" + juce::MidiMessage::getMidiNoteName (n, true, true, 3) + ")"; };
+    auto noteName = [] (int n) { return juce::String (n) + " (" + juce::MidiMessage::getMidiNoteName (n, true, true, 4) + ")"; };
     if (learning >= 0)
     {
         t = "Learning: hit a pad or key for " + km.getSlotName (learning) + "...";
@@ -430,7 +430,7 @@ juce::PopupMenu PlayerPage::buildMenu (int slot, std::vector<juce::File>& fileId
         juce::PopupMenu notes;
         for (int n = 27; n <= 87; ++n)
         {
-            juce::String label = juce::MidiMessage::getMidiNoteName (n, true, true, 3) + "  (" + juce::String (n) + ")";
+            juce::String label = juce::MidiMessage::getMidiNoteName (n, true, true, 4) + "  (" + juce::String (n) + ")";
             if (const char* gm = juce::MidiMessage::getRhythmInstrumentName (n)) label << "  " << gm;   // only 35 - 81 have names (else nullptr)
             for (int other = 0; other < kNumKitSlots; ++other)
                 if (other != slot && km.getSlot (other).midiNote == n && (other < kNumInstruments || ! km.getSlot (other).isEmpty()))
@@ -440,7 +440,7 @@ juce::PopupMenu PlayerPage::buildMenu (int slot, std::vector<juce::File>& fileId
         notes.addSeparator();
         notes.addItem (999, "Other note...");
         notes.addItem (998, proc.getMidiLearnSlot() == slot ? "Cancel learning" : "Learn (hit a pad or key)");
-        menu.addSubMenu ("MIDI note: " + (m.midiNote >= 0 ? juce::MidiMessage::getMidiNoteName (m.midiNote, true, true, 3) + " (" + juce::String (m.midiNote) + ")" : juce::String ("none")), notes);
+        menu.addSubMenu ("MIDI note: " + (m.midiNote >= 0 ? juce::MidiMessage::getMidiNoteName (m.midiNote, true, true, 4) + " (" + juce::String (m.midiNote) + ")" : juce::String ("none")), notes);
     }
     menu.addItem (998, proc.getMidiLearnSlot() == slot ? "Cancel MIDI learn" : "Learn MIDI note (then hit a pad or key)");
     menu.addItem (4, "Edit layers in SAMPLES...");

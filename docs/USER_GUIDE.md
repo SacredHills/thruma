@@ -143,6 +143,7 @@ The kit as a picture, like a drum sampler.
 Every drum and pad plays from one MIDI note (shown on pads as "MIDI 38"; right-click a drum > **MIDI note** to change it). A note is never on two drums: if you pick one that another drum has, they swap.
 
 - **Learn:** right-click a drum > **Learn MIDI note**, then hit the pad / key (or play the note from your DAW). The drum takes the note that comes in. The drum blinks while it waits; choose **Cancel MIDI learn** to stop. On SAMPLES the **Learn** button next to the note box does the same.
+- **Note names:** Thruma names notes with middle C (note 60) as **C4**, like RAVENYR, so note 46 is A#2 in both. Some DAWs (Studio One by default, Cubase…) call middle C **C3**, so their names are an octave lower; the note **number** (shown next to every name) is always the same.
 - **MIDI in** (under the kit name) shows the last note Thruma received and the drum it played, or **no drum on this note**. Use it to see what your DAW or e-kit actually sends.
 - **RAVENYR's drum editor** sends fixed General MIDI notes (Kick 36, Snare 38, Closed hat 42, Pedal hat 44, Open hat 46, toms 50 / 47 / 45 / 41, Crash 49, Ride 51…). If you move a drum in Thruma to another note, that lane no longer reaches it; Learn from the lane (play it) to match them again.
 

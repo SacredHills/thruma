@@ -392,12 +392,14 @@ void MixerPage::rebuild()
         st->onGroupMoved = [this] { proc.syncMixer(); for (auto* o : strips) o->refreshMix(); };
         st->onGroupsChanged = [this] { groupsChanged(); };
         const int sl = st->getSlot();
-        st->onExpand = [this, sl]
+        juce::Component::SafePointer<MixerPage> safePage (this);
+        st->onExpand = [this, sl, safePage]
         {
             auto& km = proc.getKitManager();
             km.setExpanded (sl, ! km.getSlot (sl).expanded);
             proc.markStateChanged();
-            juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<MixerPage> (this)] { if (safe != nullptr) safe->rebuild(); });
+            // rebuilt after the click returns (the clicked strip is deleted by the rebuild)
+            juce::MessageManager::callAsync ([safePage] { if (auto* p = safePage.getComponent()) p->rebuild(); });
         };
     }
     rebuildGroupBar();
